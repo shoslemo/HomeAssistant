@@ -1,15 +1,30 @@
-# Home Assistant Retro TUI
+# Home Assistant Retro TUI (80s DOS & IBM 3270)
 
+Et retro-inspirert terminalgrensesnitt (TUI) for **Home Assistant** med klassisk 80-talls DOS- og IBM 3270 / ISPF-mainframe-følelse — både for daglig styring og avansert feilsøking.
 
 ## Funksjoner
 
-- 🎨 **Retro interface** 
-- 🏠 **Områdebasert filtrering** - organiser enheter etter områder i ditt hjem
-- 🔍 **Søk i sanntid** - søk etter entities eller navn
-- ⭐ **Favoritter** - lagre og raskt få tilgang til viktige enheter
-- 💡 **Full kontroll** - toggl lyskilder, brytere, automasjoner, scripts, climate-enheter og mer
-- 📊 **Direkte innstillinger** - juster brightness, temperaturer, farger, kilder osv.
-- 🔌 **WebSocket-tilkobling** - få sanntidsoppdateringer fra Home Assistant
+- 🎨 **12 retro-temaer med live forhåndsvisning** – bl.a. *DOS blå/hvit*, *Mørk blå/hvit*, *Neon Grønn/Sort*, *IBM 3270 Grønn*, *IBM 3270 ISPF*, *Sort/gul (Amber)*, *Commodore 64*, *Borland Skifer*, *VT220 Papir* og *Solarized Retro*
+- 🖥️ **4 sider med gjennomgående toppmeny og hurtigtastlinje**:
+  - **Konsoll**: 4-kolonners oversikt (*Areas → Domener → Enheter → Detaljer*) med live-logg
+  - **IBM 3270 Inspektør (`F3` / `i`)**: Live-søk i alle entiteter, ISPF-kontrollskjema med brytere/tekstbokser/velgere, debug REST state- og attributt-redigering, tjenestekall, **Rå JSON** og **historikk med sparkline & blokk-graf** (`6t` / `24t` / `72t`)
+  - **SysMon (`y`)**: Systemhelse med utilgjengelige entiteter, batterioversikt med fremdriftsbar, aktive varsler, ASCII domene-statistikk og HA systemkontroll (*check_config*, *reload*, *restart*)
+  - **Wallboard (`w`)**: Retro kontrollpanel for favoritter med store 7-segment ASCII-tall og hurtig-toggle (`1`–`9`)
+- ⌨️ **IBM TSO Kommandolinje (`:`)** – lynrask styring (`on`, `off`, `toggle`, `dim`, `temp`, `vol`, `pos`, `go`, `set`, `call`, `watch`, `theme`, `profile`, `page`, `tmpl`, `reload`, `export`) med **live-filtrert forslagsliste**, piltastvalg, `Tab`-autofullføring og kommandohistorikk
+- 🛠️ **Innebygde HA Debug-verktøy**:
+  - **Live WebSocket Event-monitor (`o`)** for `ALLE (*)`, `state_changed`, `call_service`, `automation_triggered`, `zha_event` m.m. med pause og JSON-visning
+  - **Jinja2 Template-tester (`g`)** mot `/api/template` med ferdige eksempler og historikk
+  - **HA Error Log-leser (`Shift+E`)** mot `/api/error_log` med nivåfilter og søk
+  - **Automasjons-tidslinje (`Shift+A`)** sortert etter sist utløst (`last_triggered`)
+- ⚡ **Rask styring & overvåkning**:
+  - Direkte **`+` / `-`** hurtigjustering av lysstyrke, temperatur, volum, cover, vifte og `input_number` med retro skyvebarer (`[███████░░░]`)
+  - **Watch-stripe (`Shift+W`)** som overvåker opptil 4 entiteter i sanntid med varselblink (og valgfritt lydsignal)
+  - **Eksport (`x`)** av entitet (JSON), historikk (CSV), live-logg og HA Error Log til `~/ha_exports/`
+- 🔐 **Enkel oppstartsmeny & flere HA-profiler** – legg inn HA URL og token via meny ved første oppstart (ingen redigering av kildekoden nødvendig), og bytt mellom flere HA-servere med `p`
+- ⚙️ **Tilpassbar visning** – rammestil (*Dobbel IBM 3270 ╔═╗*, *Enkel DOS*, *ASCII*), klassisk/kompakt header og bunnlinje, live-logg av/på og høyde, enhetsvisning (*Navn / ID / Begge*), sortering, alle HA-domener, valgfri retro boot-sekvens og musestøtte
+- 🔌 **Sanntids WebSocket** – løpende oppdatering av tilstander og hendelseslogg
+
+---
 
 ## Installasjon
 
@@ -37,26 +52,19 @@
    pip install requests websocket-client
    ```
 
-4. **Rediger konfigurationen:**
-   ```bash
-   nano Retro-UI-py
-   ```
-   Endre disse linjene:
-   ```python
-   HA_URL = "http://your-ha-ip:8123"  # Bytt til din HA-URL
-   TOKEN = "your-long-lived-token"     # Lag token i HA (Profil → Long-lived access tokens)
-   ```
-
-5. **Kjør programmet:**
+4. **Kjør programmet:**
    ```bash
    .venv/bin/python Retro-UI-py
    ```
+   Ved første oppstart åpnes tilkoblingsmenyen automatisk slik at du kan legge inn HA URL og token direkte.
+
+---
 
 ### Windows
 
 #### Forutsetninger
 - Python 3.9 eller høyere fra [python.org](https://www.python.org/downloads/)
-- Git Bash eller PowerShell
+- Windows Terminal / PowerShell eller Git Bash
 
 #### Trinn-for-trinn
 
@@ -72,7 +80,7 @@
    python -m venv .venv
    .venv\Scripts\Activate.ps1
    ```
-   
+
    *Hvis du får en feilmelding om execution policy, kjør:*
    ```powershell
    Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser
@@ -80,21 +88,15 @@
 
 4. **Installer avhengigheter:**
    ```powershell
-   pip install requests websocket-client
+   pip install requests websocket-client windows-curses
    ```
 
-5. **Rediger konfigurationen:**
-   - Åpne `Retro-UI-py` med en tekstbehandler (f.eks. Notepad++)
-   - Endre:
-     ```python
-     HA_URL = "http://din-ha-ip:8123"
-     TOKEN = "Din-long-lived-token"
-     ```
-
-6. **Kjør programmet:**
+5. **Kjør programmet:**
    ```powershell
    .venv\Scripts\python.exe Retro-UI-py
    ```
+
+---
 
 ### Linux (Ubuntu/Debian)
 
@@ -126,65 +128,134 @@
    pip install requests websocket-client
    ```
 
-5. **Rediger konfigurationen:**
-   ```bash
-   nano Retro-UI-py
-   ```
-   Endre:
-   ```python
-   HA_URL = "http://your-ha-ip:8123"
-   TOKEN = "your-long-lived-token"
-   ```
-
-6. **Kjør programmet:**
+5. **Kjør programmet:**
    ```bash
    .venv/bin/python Retro-UI-py
    ```
 
+---
+
 ## Førstegangs oppsett
 
-### Få Long-Lived Access Token fra Home Assistant
+### 1. Opprett Long-Lived Access Token i Home Assistant
+1. Åpne Home Assistant i nettleseren
+2. Klikk på profilbildet ditt nederst i venstremenyen → **Sikkerhet**
+3. Bla ned til **Long-lived access tokens**, opprett et nytt token og kopier det
 
-1. Åpne Home Assistant i nettleser
-2. Klikk på ditt profilbilde (nederst i venstremeny), trykk sikkerhet og generer token nederst på siden
-3. Kopier tokenet og limk inn i `Retro-UI-py`
+### 2. Koble til via oppstartsmenyen
+Når du starter `Retro-UI-py` første gang, åpnes **Home Assistant – Førstegangsoppsett**:
+1. Velg **Profil** (valgfritt navn, f.eks. `Hjemme` eller `Hytte`)
+2. Velg **HA URL** (f.eks. `http://192.168.1.10:8123` eller `https://ha.mittdomene.no`)
+3. Velg **Token** og lim inn tokenet ditt
+4. Velg **«Test og lagre tilkobling»** – programmet tester `/api/` og lagrer konfigurasjonen automatisk
 
-### Konfigureringsfilen
+### Konfigurasjonsfilen (`~/.ha_dos_tui.conf`)
+Konfigurasjonen lagres som en enkel tekstfil i `~/.ha_dos_tui.conf` med filrettigheter `0600` (kun lesbar for din bruker). Her lagres:
+- HA URL, token og lagrede profiler (`profile.<navn>.url` / `token`)
+- Tema, tittel og alle visningsvalg (rammestil, header, bunnlinje, live-logg, sortering, boot-sekvens m.m.)
+- Favoritter og Watch-liste
+- Logg-modus og siste/valgt startside
 
-Første gang du kjører programmet, opprettes en konfigfil i `~/.ha_dos_tui.conf`. Her lagres:
-- Favoritter
-- Tema-valg
-- Logg-modus
-- Siste visningstype
+### Kommandolinjeflagg
+
+```bash
+python3 Retro-UI-py --setup              # Åpne tilkoblingsmenyen ved oppstart
+python3 Retro-UI-py --inspector          # Start direkte på IBM 3270 Inspektør
+python3 Retro-UI-py --sysmon             # Start direkte på SysMon (Systemhelse)
+python3 Retro-UI-py --wallboard          # Start direkte på Retro Wallboard
+python3 Retro-UI-py --profile Hytte      # Start med en bestemt HA-profil
+python3 Retro-UI-py --config ./min.conf  # Bruk egendefinert konfigfil
+```
+
+---
 
 ## Brukerveiledning
 
-### Navigasjon
+### Generell navigasjon & sider
 
 | Tast | Handling |
 |------|----------|
-| **Tab** | Gå til neste panel (Areas → Domener → Enheter → Detaljer) |
-| **Shift+Tab** | Gå til forrige panel |
-| **↑/↓** | Navigerer opp/ned i valgt panel |
-| **←/→** | Navigerer venstre/høyre (for meny) |
-| **Enter** | Velg enhet eller utfør handling |
-| **Space** | Toggle enhet (på/av) |
+| **:** | Åpne **IBM TSO Kommandolinje** (live forslag, `↓`/`↑`, `Tab`, `Enter`) |
+| **m** eller **F9** | Aktiver/forlat gjennomgående toppmeny (`←`/`→`, `↓`/`Enter`, `ESC`) |
+| **i** eller **F3** | Bytt mellom **Konsoll** og **IBM 3270 Inspektør** |
+| **y** | Åpne/bytt til **SysMon** (Systemhelse & kontroll) |
+| **w** | Åpne/bytt til **Wallboard** (Retro favoritt-kort) |
+| **Tab / Shift+Tab** | Bytt mellom paneler |
+| **↑ / ↓ / PgUp / PgDn** | Bla i lister, skjemaer og detaljer |
+| **Space** | Toggle enhet (på/av, kjør scene/script) |
+| **+ / -** | Hurtigjuster lysstyrke, temperatur, volum, cover, vifte eller tall |
+| **Enter** | Åpne kontroll-vindu / rediger felt / hopp til Inspektør |
+| **Mus** | Klikk på toppmeny, nedtrekksmenyer, paneler og forslag |
 
-### Kommandoer
+### Globale hurtigtaster & debug-verktøy
 
 | Tast | Handling |
 |------|----------|
-| **s** | Åpne søk |
-| **f** | Legg til/fjern favoritt |
-| **d** eller **F2** | Bytt til favorites-visning |
-| **c** | Nullstill søk |
-| **l** | Åpne full logg |
-| **m** | Åpne meny (Tema, Visning, Logg, Scripts, Automations) |
-| **t** | Rediger tittel |
-| **r** | Manuell refresh av enheter |
-| **q** eller **F10** | Avslutt |
+| **o** | Åpne **Live WebSocket Event-monitor** |
+| **g** | Åpne **Jinja2 Template-tester** (`/api/template`) |
+| **Shift+E** | Åpne **HA Error Log** (`/api/error_log`) |
+| **Shift+A** | Åpne **Sist utløste automasjoner** (`last_triggered`) |
+| **f** | Legg til / fjern favoritt (`*`) |
+| **Shift+W** | Legg til / fjern fra live **Watch-stripe** (maks 4) |
+| **x** | Eksporter entitet (JSON), historikk (CSV) eller logg (TXT) til `~/ha_exports/` |
+| **p** | Hurtigbytt HA-profil (eller opprett/slett profiler) |
+| **u** | Åpne tilkoblings- og profiloppsett |
+| **l** | Åpne full live-logg |
+| **r** eller **F5** | Oppdater states, områder og historikk fra HA |
+| **t** | Endre tittel i topplinjen |
+| **h** eller **?** | Åpne hjelp og full hurtigtastoversikt |
+| **q** eller **F10** | Lagre konfigurasjon og avslutt |
 
+### Konsoll-spesifikke taster
 
+| Tast | Handling |
+|------|----------|
+| **d** eller **F2** | Bytt mellom favoritt-visning og vanlig visning |
+| **F1** | Sykle visningsmodus (*Domene / Favoritter / Søk*) |
+| **s** / **c** | Søk i alle entiteter / nullstill søk |
+
+### Inspektør-spesifikke taster (IBM 3270)
+
+| Tast | Handling |
+|------|----------|
+| **F2** eller **/** | Aktiver live-søk i `SØK ===>` (filtrerer mens du skriver) |
+| **F4** | Filtrer på valgt HA-domene (`ALLE` eller spesifikt domene) |
+| **j** eller **F7** | Sykle nedre panel: **Tabell → Rå JSON → Historikk/Graf** |
+| **v** | Vis historikk og bytt tidsrom (`6t` / `24t` / `72t`) |
+| **k** eller **F6** | Kall valgfri HA-tjeneste med JSON-payload |
+| **e** eller **F8** | Overstyr state direkte (Debug REST API) |
+| **c** | Nullstill søk og domene-filter |
+
+### Wallboard-spesifikke taster
+
+| Tast | Handling |
+|------|----------|
+| **1–9** | Hurtig-toggle favorittkort 1–9 |
+| **Piltaster** | Velg kort (`Space` toggler, `+`/`-` justerer, `Enter` åpner i Inspektør) |
+
+### Eksempler på IBM TSO-kommandoer (`:`)
+
+```text
+go stue                 # Live-filtrerer entiteter (domene valgfritt) – velg med ↓ og Enter
+go l.st                 # Kortform med domene-prefix (light.* med 'st')
+dim light.stue_tak 50%  # Sett lysstyrke (viser kun lys og ferdige %-forslag underveis)
+temp climate.stue 22.5  # Sett temperatur
+vol media_player.tv 35% # Sett volum
+on / off / toggle <id>  # Slå på, av eller bytt tilstand
+set <id> <state>        # Debug REST state override
+call light.turn_on {"entity_id":"light.stue_tak","brightness":180}
+watch sensor.ute_temp   # Pin entitet til live Watch-stripe
+theme neon              # Bytt tema til Neon Grønn/Sort
+profile Hytte           # Bytt til annen HA-profil
+page sysmon             # Bytt side (konsoll / inspektør / sysmon / wallboard)
+tmpl {{ now() }}        # Evaluer Jinja2-mal direkte
+reload automations      # Reload automations / scripts / scenes / templates / core
+export light.stue_tak   # Eksporter entitet som JSON til ~/ha_exports/
+```
+
+---
+
+## Skjermbilder
 
 <img width="1171" height="699" alt="Skjermbilde 2026-05-26 kl  13 22 38" src="https://github.com/user-attachments/assets/6f7c7d8e-da30-4f30-9bdb-8989c72f7c76" />
 <img width="1169" height="703" alt="Skjermbilde 2026-05-26 kl  13 30 30" src="https://github.com/user-attachments/assets/0b64751c-54eb-4081-81a1-416ac11a15dc" />
