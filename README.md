@@ -275,6 +275,14 @@ reload automations      # Reload automations / scripts / scenes / templates / co
 export light.stue_tak   # Eksporter entitet som JSON til ~/ha_exports/
 ```
 
+
+## Bidra
+
+Har du ideer til nye funksjoner, funnet en feil, eller vil legge til et nytt retro-tema? Pull requests og Issues er hjertelig velkomne!
+
+## Lisens
+
+Dette prosjektet er lisensiert under [MIT-lisensen](LICENSE) – du står fritt til å bruke, endre og dele det videre, så lenge den opprinnelige lisens- og opphavsrettsmeldingen følger med.
 ---
 
 ## Skjermbilder
