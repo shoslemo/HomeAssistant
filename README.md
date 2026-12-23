@@ -5,12 +5,14 @@ Et retro-inspirert terminalgrensesnitt (TUI) for **Home Assistant** med klassisk
 ## Funksjoner
 
 - 🎨 **12 retro-temaer med live forhåndsvisning** – bl.a. *DOS blå/hvit*, *Mørk blå/hvit*, *Neon Grønn/Sort*, *IBM 3270 Grønn*, *IBM 3270 ISPF*, *Sort/gul (Amber)*, *Commodore 64*, *Borland Skifer*, *VT220 Papir* og *Solarized Retro*
-- 🖥️ **4 sider med gjennomgående toppmeny og hurtigtastlinje**:
+- 🖥️ **5 sider med gjennomgående toppmeny og hurtigtastlinje**:
   - **Konsoll**: 4-kolonners oversikt (*Areas → Domener → Enheter → Detaljer*) med live-logg
   - **IBM 3270 Inspektør (`F3` / `i`)**: Live-søk i alle entiteter, ISPF-kontrollskjema med brytere/tekstbokser/velgere, debug REST state- og attributt-redigering, tjenestekall, **Rå JSON** og **historikk med sparkline & blokk-graf** (`6t` / `24t` / `72t`)
   - **SysMon (`y`)**: Systemhelse med utilgjengelige entiteter, batterioversikt med fremdriftsbar, aktive varsler, ASCII domene-statistikk og HA systemkontroll (*check_config*, *reload*, *restart*)
-  - **Wallboard (`w`)**: Retro kontrollpanel for favoritter med store 7-segment ASCII-tall og hurtig-toggle (`1`–`9`)
-- ⌨️ **IBM TSO Kommandolinje (`:`)** – lynrask styring (`on`, `off`, `toggle`, `dim`, `temp`, `vol`, `pos`, `go`, `set`, `call`, `watch`, `theme`, `profile`, `page`, `tmpl`, `reload`, `export`) med **live-filtrert forslagsliste**, piltastvalg, `Tab`-autofullføring og kommandohistorikk
+  - **Wallboard (`w`)**: Flere navngitte Wallboards med valgfritt rutenett (`2x1` til `4x3`), egne valgte entiteter og 4 rute-typer (**Store 7-segment-tall**, **Historikk-sparkline**, **Multi-entitet** og **To-Do-liste**) lagret i `~/.ha_dos_wallboards.json`
+  - **To-Do (`n` / `Shift+T`)**: Se og rediger Home Assistant `todo.*`-lister (kryss av, legg til med forfallsdato, rediger, slett og rydd fullførte)
+- ⌨️ **IBM TSO Kommandolinje (`:`)** – lynrask styring (`on`, `off`, `toggle`, `dim`, `temp`, `vol`, `pos`, `go`, `set`, `call`, `watch`, `theme`, `profile`, `page`, `tmpl`, `reload`, `lock`, `unlock`, `export`) med **inline ghost-text autocomplete** (godtas med `Enter` / `→` / `Tab`), **live-filtrert forslagsliste**, piltastvalg og kommandohistorikk
+- 🔒 **Lokal Read-Only-mode med valgfri PIN (`Shift+L`)** – hindrer skrivehandlinger i `Retro-UI-py` (endrer ingenting i selve HA). Støtter kryptert PIN-hash (kan settes ved førstegangsoppsett eller i **Oppsett**), valgfritt *Start alltid i Read-Only* (`--readonly`) og *Auto-lås* etter inaktivitet
 - 🛠️ **Innebygde HA Debug-verktøy**:
   - **Live WebSocket Event-monitor (`o`)** for `ALLE (*)`, `state_changed`, `call_service`, `automation_triggered`, `zha_event` m.m. med pause og JSON-visning
   - **Jinja2 Template-tester (`g`)** mot `/api/template` med ferdige eksempler og historikk
@@ -22,6 +24,10 @@ Et retro-inspirert terminalgrensesnitt (TUI) for **Home Assistant** med klassisk
   - **Eksport (`x`)** av entitet (JSON), historikk (CSV), live-logg og HA Error Log til `~/ha_exports/`
 - 🔐 **Enkel oppstartsmeny & flere HA-profiler** – legg inn HA URL og token via meny ved første oppstart (ingen redigering av kildekoden nødvendig), og bytt mellom flere HA-servere med `p`
 - ⚙️ **Tilpassbar visning** – rammestil (*Dobbel IBM 3270 ╔═╗*, *Enkel DOS*, *ASCII*), klassisk/kompakt header og bunnlinje, live-logg av/på og høyde, enhetsvisning (*Navn / ID / Begge*), sortering, alle HA-domener, valgfri retro boot-sekvens og musestøtte
+- ⏱️ **Live nedtelling & «Spiller nå»**:
+  - **Nedtellingstimere (`timer.*`)** teller ned live i sanntid (`finishes_at`) i Konsoll, Inspektør, Wallboard (store 7-segment-tall + fremdriftsbar), Watch-stripe og TSO, med full kontroll (*Start*, *Pause*, *Avbryt*, *Fullfør*, *Start med varighet*)
+  - **Tidsstempel-sensorer (`device_class: timestamp`)** viser live relativ tid (f.eks. `om 14m 20s` / `for 5m siden`)
+  - **Mediaspillere (`media_player.*`)** som Apple TV, Sonos og Spotify viser hva som spilles av (*serie/sesong/episode*, *artist – tittel*, *app/kilde*, *album*), **live avspillingsfremdrift** (`MM:SS / MM:SS`) samt *Forrige/Neste spor* og *Mute*
 - 🔌 **Sanntids WebSocket** – løpende oppdatering av tilstander og hendelseslogg
 
 ---
@@ -149,12 +155,9 @@ Når du starter `Retro-UI-py` første gang, åpnes **Home Assistant – Førsteg
 3. Velg **Token** og lim inn tokenet ditt
 4. Velg **«Test og lagre tilkobling»** – programmet tester `/api/` og lagrer konfigurasjonen automatisk
 
-### Konfigurasjonsfilen (`~/.ha_dos_tui.conf`)
-Konfigurasjonen lagres som en enkel tekstfil i `~/.ha_dos_tui.conf` med filrettigheter `0600` (kun lesbar for din bruker). Her lagres:
-- HA URL, token og lagrede profiler (`profile.<navn>.url` / `token`)
-- Tema, tittel og alle visningsvalg (rammestil, header, bunnlinje, live-logg, sortering, boot-sekvens m.m.)
-- Favoritter og Watch-liste
-- Logg-modus og siste/valgt startside
+### Konfigurasjonsfiler (`~/.ha_dos_tui.conf` & `~/.ha_dos_wallboards.json`)
+- **`~/.ha_dos_tui.conf`** (`chmod 600`): Lagrer HA URL, token, profiler, tema, visningsvalg, favoritter, Watch-liste, Read-Only-valg og kryptert PIN-hash (SHA-256 med salt).
+- **`~/.ha_dos_wallboards.json`**: Lagrer alle dine egendefinerte Wallboards, rutenettstørrelser og rute-oppsett.
 
 ### Kommandolinjeflagg
 
@@ -163,6 +166,8 @@ python3 Retro-UI-py --setup              # Åpne tilkoblingsmenyen ved oppstart
 python3 Retro-UI-py --inspector          # Start direkte på IBM 3270 Inspektør
 python3 Retro-UI-py --sysmon             # Start direkte på SysMon (Systemhelse)
 python3 Retro-UI-py --wallboard          # Start direkte på Retro Wallboard
+python3 Retro-UI-py --todo               # Start direkte på To-Do-lister
+python3 Retro-UI-py --readonly           # Start i lokal Read-Only-mode
 python3 Retro-UI-py --profile Hytte      # Start med en bestemt HA-profil
 python3 Retro-UI-py --config ./min.conf  # Bruk egendefinert konfigfil
 ```
@@ -175,11 +180,13 @@ python3 Retro-UI-py --config ./min.conf  # Bruk egendefinert konfigfil
 
 | Tast | Handling |
 |------|----------|
-| **:** | Åpne **IBM TSO Kommandolinje** (live forslag, `↓`/`↑`, `Tab`, `Enter`) |
+| **:** | Åpne **IBM TSO Kommandolinje** (inline ghost-text + live forslag, `Enter`/`→`/`Tab`/`↓`/`↑`) |
 | **m** eller **F9** | Aktiver/forlat gjennomgående toppmeny (`←`/`→`, `↓`/`Enter`, `ESC`) |
 | **i** eller **F3** | Bytt mellom **Konsoll** og **IBM 3270 Inspektør** |
 | **y** | Åpne/bytt til **SysMon** (Systemhelse & kontroll) |
-| **w** | Åpne/bytt til **Wallboard** (Retro favoritt-kort) |
+| **w** | Åpne/bytt til **Wallboard** (Egne boards & ruter) |
+| **n** eller **Shift+T** | Åpne/bytt til **To-Do-lister** |
+| **Shift+L** | Aktiver / lås opp lokal **Read-Only-mode** (PIN hvis satt) |
 | **Tab / Shift+Tab** | Bytt mellom paneler |
 | **↑ / ↓ / PgUp / PgDn** | Bla i lister, skjemaer og detaljer |
 | **Space** | Toggle enhet (på/av, kjør scene/script) |
@@ -230,8 +237,23 @@ python3 Retro-UI-py --config ./min.conf  # Bruk egendefinert konfigfil
 
 | Tast | Handling |
 |------|----------|
-| **1–9** | Hurtig-toggle favorittkort 1–9 |
-| **Piltaster** | Velg kort (`Space` toggler, `+`/`-` justerer, `Enter` åpner i Inspektør) |
+| **[** / **]** | Bytt mellom dine lagrede Wallboards |
+| **e** | Rediger valgt rute (tittel, visningstype: Enkel / Graf / Multi / To-Do, velg entiteter) |
+| **b** | Administrer Wallboards (opprett nytt, endre rutenett `2x1`–`4x3`, gi navn, slett) |
+| **1–9** | Hurtig-toggle rute 1–9 (eller åpne To-Do for To-Do-rute) |
+| **Piltaster** | Velg rute (`Space` toggler, `+`/`-` justerer, `Enter` åpner i Inspektør/To-Do) |
+
+### To-Do-spesifikke taster (`n` / `Shift+T`)
+
+| Tast | Handling |
+|------|----------|
+| **Tab** / **←** / **→** | Bytt mellom listekolonne og punktliste |
+| **Space** / **Enter** | Kryss av / gjenåpne valgt punkt |
+| **a** | Legg til nytt punkt (med valgfri forfallsdato) |
+| **e** | Rediger tekst og forfallsdato på valgt punkt |
+| **d** | Slett valgt punkt |
+| **x** | Rydd alle fullførte punkter i listen |
+| **v** | Vis / skjul fullførte punkter |
 
 ### Eksempler på IBM TSO-kommandoer (`:`)
 
