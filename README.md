@@ -280,9 +280,11 @@ export light.stue_tak   # Eksporter entitet som JSON til ~/ha_exports/
 
 Har du ideer til nye funksjoner, funnet en feil, eller vil legge til et nytt retro-tema? Pull requests og Issues er hjertelig velkomne!
 
-## Lisens
+## Lisens & Ansvarsfraskrivelse
 
-Dette prosjektet er lisensiert under [MIT-lisensen](LICENSE) – du står fritt til å bruke, endre og dele det videre, så lenge den opprinnelige lisens- og opphavsrettsmeldingen følger med.
+Dette prosjektet er lisensiert under [GNU General Public License v3.0](LICENSE) – du står fritt til å bruke, endre og dele det videre, men alle distribuerte endringer og videreutviklinger må også være åpen kildekode under samme lisens.
+
+Programvaren leveres «som den er» (as is), uten garantier av noe slag. Bruk skjer på eget ansvar. Verktøyet gir tilgang til kraftige funksjoner (som `set` / REST state override og direkte tjenestekall) – ta gjerne backup av Home Assistant før du eksperimenterer.
 ---
 
 ## Skjermbilder
