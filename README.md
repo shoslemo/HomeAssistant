@@ -1,283 +1,252 @@
 # Home Assistant Retro TUI (80s DOS & IBM 3270)
 
-Et retro-inspirert terminalgrensesnitt (TUI) for **Home Assistant** med klassisk 80-talls DOS- og IBM 3270 / ISPF-mainframe-følelse — både for daglig styring og avansert feilsøking.
+A single-file, retro-inspired terminal interface (TUI) for **Home Assistant** combining classic 80s DOS and IBM 3270 / ISPF mainframe aesthetics — built for both fast everyday control and deep Home Assistant debugging.
 
-## Funksjoner
-
-- 🎨 **12 retro-temaer med live forhåndsvisning** – bl.a. *DOS blå/hvit*, *Mørk blå/hvit*, *Neon Grønn/Sort*, *IBM 3270 Grønn*, *IBM 3270 ISPF*, *Sort/gul (Amber)*, *Commodore 64*, *Borland Skifer*, *VT220 Papir* og *Solarized Retro*
-- 🖥️ **5 sider med gjennomgående toppmeny og hurtigtastlinje**:
-  - **Konsoll**: 4-kolonners oversikt (*Areas → Domener → Enheter → Detaljer*) med live-logg
-  - **IBM 3270 Inspektør (`F3` / `i`)**: Live-søk i alle entiteter, ISPF-kontrollskjema med brytere/tekstbokser/velgere, debug REST state- og attributt-redigering, tjenestekall, **Rå JSON** og **historikk med sparkline & blokk-graf** (`6t` / `24t` / `72t`)
-  - **SysMon (`y`)**: Systemhelse med utilgjengelige entiteter, batterioversikt med fremdriftsbar, aktive varsler, ASCII domene-statistikk og HA systemkontroll (*check_config*, *reload*, *restart*)
-  - **Wallboard (`w`)**: Flere navngitte Wallboards med valgfritt rutenett (`2x1` til `4x3`), egne valgte entiteter og 4 rute-typer (**Store 7-segment-tall**, **Historikk-sparkline**, **Multi-entitet** og **To-Do-liste**) lagret i `~/.ha_dos_wallboards.json`
-  - **To-Do (`n` / `Shift+T`)**: Se og rediger Home Assistant `todo.*`-lister (kryss av, legg til med forfallsdato, rediger, slett og rydd fullførte)
-- ⌨️ **IBM TSO Kommandolinje (`:`)** – lynrask styring (`on`, `off`, `toggle`, `dim`, `temp`, `vol`, `pos`, `go`, `set`, `call`, `watch`, `theme`, `profile`, `page`, `tmpl`, `reload`, `lock`, `unlock`, `export`) med **inline ghost-text autocomplete** (godtas med `Enter` / `→` / `Tab`), **live-filtrert forslagsliste**, piltastvalg og kommandohistorikk
-- 🔒 **Lokal Read-Only-mode med valgfri PIN (`Shift+L`)** – hindrer skrivehandlinger i `Retro-UI-py` (endrer ingenting i selve HA). Støtter kryptert PIN-hash (kan settes ved førstegangsoppsett eller i **Oppsett**), valgfritt *Start alltid i Read-Only* (`--readonly`) og *Auto-lås* etter inaktivitet
-- 🛠️ **Innebygde HA Debug-verktøy**:
-  - **Live WebSocket Event-monitor (`o`)** for `ALLE (*)`, `state_changed`, `call_service`, `automation_triggered`, `zha_event` m.m. med pause og JSON-visning
-  - **Jinja2 Template-tester (`g`)** mot `/api/template` med ferdige eksempler og historikk
-  - **HA Error Log-leser (`Shift+E`)** mot `/api/error_log` med nivåfilter og søk
-  - **Automasjons-tidslinje (`Shift+A`)** sortert etter sist utløst (`last_triggered`)
-- ⚡ **Rask styring & overvåkning**:
-  - Direkte **`+` / `-`** hurtigjustering av lysstyrke, temperatur, volum, cover, vifte og `input_number` med retro skyvebarer (`[███████░░░]`)
-  - **Watch-stripe (`Shift+W`)** som overvåker opptil 4 entiteter i sanntid med varselblink (og valgfritt lydsignal)
-  - **Eksport (`x`)** av entitet (JSON), historikk (CSV), live-logg og HA Error Log til `~/ha_exports/`
-- 🔐 **Enkel oppstartsmeny & flere HA-profiler** – legg inn HA URL og token via meny ved første oppstart (ingen redigering av kildekoden nødvendig), og bytt mellom flere HA-servere med `p`
-- ⚙️ **Tilpassbar visning** – rammestil (*Dobbel IBM 3270 ╔═╗*, *Enkel DOS*, *ASCII*), klassisk/kompakt header og bunnlinje, live-logg av/på og høyde, enhetsvisning (*Navn / ID / Begge*), sortering, alle HA-domener, valgfri retro boot-sekvens og musestøtte
-- ⏱️ **Live nedtelling & «Spiller nå»**:
-  - **Nedtellingstimere (`timer.*`)** teller ned live i sanntid (`finishes_at`) i Konsoll, Inspektør, Wallboard (store 7-segment-tall + fremdriftsbar), Watch-stripe og TSO, med full kontroll (*Start*, *Pause*, *Avbryt*, *Fullfør*, *Start med varighet*)
-  - **Tidsstempel-sensorer (`device_class: timestamp`)** viser live relativ tid (f.eks. `om 14m 20s` / `for 5m siden`)
-  - **Mediaspillere (`media_player.*`)** som Apple TV, Sonos og Spotify viser hva som spilles av (*serie/sesong/episode*, *artist – tittel*, *app/kilde*, *album*), **live avspillingsfremdrift** (`MM:SS / MM:SS`) samt *Forrige/Neste spor* og *Mute*
-- 🔌 **Sanntids WebSocket** – løpende oppdatering av tilstander og hendelseslogg
+> **100% Bilingual Support — English (default) & Norwegian (Norsk):** Choose your language on first startup, switch live anytime in **Setup → Language**, launch with `--lang en|no`, or type `:lang en` / `:lang no` in the TSO command bar.
 
 ---
 
-## Installasjon
+## Highlights
 
-### Mac
+### 5 Mainframe-Style Views (with Persistent Top Menu & Hotkey Bar)
+- **Console**: 4-column layout (*Areas → Domains → Entities → Details*) with an optional live activity log.
+- **IBM 3270 Inspector (`F3` / `i`)**: Live search across all entities, ISPF control form (toggles, text inputs, selectors, sliders), REST debug state & attribute override, service calls, **Raw JSON**, and **History sparklines & bar charts** (`6h` / `24h` / `72h`).
+- **SysMon (`y`)**: System health dashboard showing unavailable/unknown entities, battery levels with retro progress bars, active alerts, ASCII domain statistics, and HA system actions (*check_config*, *reload*, *restart*).
+- **Wallboard (`w`)**: Multiple named Wallboards with customizable grids (`2x1` up to `4x3`), **Kiosk fullscreen mode (`Shift+K`)**, and 7 tile types (**Big 7-segment ASCII digits**, **History sparkline**, **Multi-entity**, **Aggregate Sum/Avg/Min/Max**, **To-Do list**, **Calendar**, and **TSO Macro button**), saved in `~/.ha_dos_wallboards.json`.
+- **To-Do (`n` / `Shift+T`)**: View and manage Home Assistant `todo.*` lists (check off items, add with optional due date, edit, delete, and clear completed items).
 
-#### Forutsetninger
-- Python 3.9 eller høyere
-- `pip` (pakkebehandler)
+### Live Timers, Timestamps & "Now Playing" Media
+- **Countdown timers (`timer.*`)**: Tick down live every 250 ms locally from `finishes_at` (no extra API calls) across Console, Inspector, Wallboard (big 7-segment ASCII digits + progress bar), Watch bar, and TSO — with full controls (*Start*, *Pause*, *Cancel*, *Finish*, *Start with duration*).
+- **Timestamp sensors (`device_class: timestamp`)**: Display live relative time (e.g. `in 14m 20s` / `5m ago` or `om 14m 20s` / `for 5m siden`).
+- **Media players (`media_player.*`)**: Show what is playing on Apple TV, Sonos, Spotify, etc. (*series/season/episode*, *artist – title*, *app/source*, *album*), **live playback progress bar** (`MM:SS / MM:SS`), plus *Previous/Next track* and *Mute* controls.
 
-#### Trinn-for-trinn
+### Smart State Search, XREF & Power Debugging (Faster Than / Unavailable in Web UI)
+- **Smart State Search (`Shift+S`) & Multi-Select Batch Control (`b` / `Shift+B`)**: Filter entities directly by state (`state:heat`, `=on`, `!=off`, `light =on`), mark multiple hits (`b`), and run batch actions (`Shift+B` — turn all on/off, toggle, custom service, or add to Watch bar).
+- **XREF Entity Reference Finder (`Shift+R` / `:refs <entity_id>`)**: Read-only cross-reference scanner finding exact occurrences of any `entity_id` across Lovelace dashboards, automations (*trigger/condition/action*), scripts, scenes, groups, HA `search/related`, Retro-UI config, and an optional local/mounted `/config` YAML folder.
+- **Watchman Dead-References Audit (`Shift+U` / `:audit`)**: Scans all dashboards, automations, scripts, scenes, groups, Retro-UI, and optional YAML files to list every referenced `entity_id` that is **MISSING** or **UNAVAILABLE/UNKNOWN**.
+- **Snapshot Diff & Live Noise Monitor (`Shift+D` / `:diff` / `:activity`)**: Capture a live baseline snapshot (`t`), trigger something in your home, and see the exact state & attribute diff — plus a real-time **Noise / Activity Meter** showing `state_changed` events per minute to catch chatty sensors.
+- **Automation Trace Viewer (`:traces` / Inspector / `Shift+A` → `v`)**: Inspect recent automation runs (`trace/list` + `trace/get`) with trigger, execution result, duration in ms, and step-by-step trace paths (highlighting failed conditions in red).
+- **Entity Registry Audit (`:registry`)**: Browse `disabled`, `hidden`, `no-area`, and `orphaned` entities from HA's Entity Registry, and enable/disable or assign Areas right from the terminal.
+- **Calendar & Persistent Notifications (`Shift+C` / `:cal`)**: View upcoming 7-day / 30-day events across all `calendar.*` entities alongside HA persistent notifications (with `d` to dismiss).
+- **TSO Macros & Aliases (`:macro` / `~/.ha_dos_macros.json`)**: Save multi-step TSO command sequences (e.g. `:macro add movie dim light.living 15%; off light.kitchen`), run them directly as `:movie`, or pin them to Wallboard Macro tiles.
 
-1. **Klone eller last ned prosjektet:**
-   ```bash
-   cd ~/ha-tui
-   ```
-
-2. **Opprett virtuelt miljø:**
-   ```bash
-   python3 -m venv .venv
-   source .venv/bin/activate
-   ```
-
-3. **Installer avhengigheter:**
-   ```bash
-   pip install requests websocket-client
-   ```
-
-4. **Kjør programmet:**
-   ```bash
-   .venv/bin/python Retro-UI-py
-   ```
-   Ved første oppstart åpnes tilkoblingsmenyen automatisk slik at du kan legge inn HA URL og token direkte.
-
----
-
-### Windows
-
-#### Forutsetninger
-- Python 3.9 eller høyere fra [python.org](https://www.python.org/downloads/)
-- Windows Terminal / PowerShell eller Git Bash
-
-#### Trinn-for-trinn
-
-1. **Last ned eller klone prosjektet** til en mappe
-
-2. **Åpne PowerShell** og naviger til mappen:
-   ```powershell
-   cd C:\Path\To\ha-tui
-   ```
-
-3. **Opprett virtuelt miljø:**
-   ```powershell
-   python -m venv .venv
-   .venv\Scripts\Activate.ps1
-   ```
-
-   *Hvis du får en feilmelding om execution policy, kjør:*
-   ```powershell
-   Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser
-   ```
-
-4. **Installer avhengigheter:**
-   ```powershell
-   pip install requests websocket-client windows-curses
-   ```
-
-5. **Kjør programmet:**
-   ```powershell
-   .venv\Scripts\python.exe Retro-UI-py
-   ```
+### IBM TSO Command Line, Debug Tools & Safety
+- **IBM TSO Command Processor (`:`)**: Fast keyboard control (`on`, `off`, `toggle`, `dim`, `temp`, `vol`, `pos`, `go`, `find`, `state`, `refs`, `audit`, `diff`, `activity`, `traces`, `registry`, `macro`, `cal`, `alerts`, `set`, `call`, `watch`, `theme`, `profile`, `page`, `lang`, `tmpl`, `reload`, `lock`, `unlock`, `export`) with **inline ghost-text autocomplete** (`Enter` / `→` / `Tab`), **live-filtered suggestion list**, custom macros (`:<name>`), and command history.
+- **Local Read-Only Mode with Optional PIN (`Shift+L`)**: Blocks all write calls locally inside `Retro-UI-py` without modifying Home Assistant. Supports salted SHA-256 PIN lock, *Always start in Read-Only* (`--readonly`), and *Auto-lock* after inactivity.
+- **Built-in HA Debug Tools**:
+  - **Live WebSocket Event Monitor (`o`)** (`ALL (*)`, `state_changed`, `call_service`, `automation_triggered`, `zha_event`, etc.) with pause and JSON viewer
+  - **Jinja2 Template Tester (`g`)** against `/api/template` with presets and history
+  - **HA Error Log Viewer (`Shift+E`)** (`/api/error_log`) with severity filter and search
+  - **Automation Timeline (`Shift+A`)** sorted by `last_triggered`
+- **Quick Controls, Themes & Customization**:
+  - **12 retro themes with live preview** (*DOS Blue/White*, *Dark Blue/White*, *Neon Green/Black*, *IBM 3270 Green*, *IBM 3270 ISPF*, *Black/Amber*, *Commodore 64*, *Borland Slate*, *VT220 Paper*, *Solarized Retro*, etc.)
+  - Direct **`+` / `-`** quick-adjust for brightness, temperature, volume, cover, fan, and numbers
+  - **Watch Bar (`Shift+W`)** monitoring up to 4 entities live with change flash and optional beep
+  - **Multiple HA Profiles (`p`)**, **Export (`x`)** to `~/ha_exports/`, mouse support, customizable borders/headers/footers, and optional retro BIOS boot sequence
 
 ---
 
-### Linux (Ubuntu/Debian)
+## Installation
 
-#### Forutsetninger
-- Python 3.9 eller høyere
-- `pip`
+### Requirements
+- Python 3.9+
+- `requests` and `websocket-client` (plus `windows-curses` on Windows)
 
-#### Trinn-for-trinn
-
-1. **Installer Python og pip:**
-   ```bash
-   sudo apt update
-   sudo apt install python3 python3-pip python3-venv
-   ```
-
-2. **Klone eller last ned prosjektet:**
-   ```bash
-   cd ~/ha-tui
-   ```
-
-3. **Opprett virtuelt miljø:**
-   ```bash
-   python3 -m venv .venv
-   source .venv/bin/activate
-   ```
-
-4. **Installer avhengigheter:**
-   ```bash
-   pip install requests websocket-client
-   ```
-
-5. **Kjør programmet:**
-   ```bash
-   .venv/bin/python Retro-UI-py
-   ```
-
----
-
-## Førstegangs oppsett
-
-### 1. Opprett Long-Lived Access Token i Home Assistant
-1. Åpne Home Assistant i nettleseren
-2. Klikk på profilbildet ditt nederst i venstremenyen → **Sikkerhet**
-3. Bla ned til **Long-lived access tokens**, opprett et nytt token og kopier det
-
-### 2. Koble til via oppstartsmenyen
-Når du starter `Retro-UI-py` første gang, åpnes **Home Assistant – Førstegangsoppsett**:
-1. Velg **Profil** (valgfritt navn, f.eks. `Hjemme` eller `Hytte`)
-2. Velg **HA URL** (f.eks. `http://192.168.1.10:8123` eller `https://ha.mittdomene.no`)
-3. Velg **Token** og lim inn tokenet ditt
-4. Velg **«Test og lagre tilkobling»** – programmet tester `/api/` og lagrer konfigurasjonen automatisk
-
-### Konfigurasjonsfiler (`~/.ha_dos_tui.conf` & `~/.ha_dos_wallboards.json`)
-- **`~/.ha_dos_tui.conf`** (`chmod 600`): Lagrer HA URL, token, profiler, tema, visningsvalg, favoritter, Watch-liste, Read-Only-valg og kryptert PIN-hash (SHA-256 med salt).
-- **`~/.ha_dos_wallboards.json`**: Lagrer alle dine egendefinerte Wallboards, rutenettstørrelser og rute-oppsett.
-
-### Kommandolinjeflagg
+### macOS & Linux
 
 ```bash
-python3 Retro-UI-py --setup              # Åpne tilkoblingsmenyen ved oppstart
-python3 Retro-UI-py --inspector          # Start direkte på IBM 3270 Inspektør
-python3 Retro-UI-py --sysmon             # Start direkte på SysMon (Systemhelse)
-python3 Retro-UI-py --wallboard          # Start direkte på Retro Wallboard
-python3 Retro-UI-py --todo               # Start direkte på To-Do-lister
-python3 Retro-UI-py --readonly           # Start i lokal Read-Only-mode
-python3 Retro-UI-py --profile Hytte      # Start med en bestemt HA-profil
-python3 Retro-UI-py --config ./min.conf  # Bruk egendefinert konfigfil
+git clone <repo-url> ha-tui
+cd ha-tui
+python3 -m venv .venv
+source .venv/bin/activate
+pip install requests websocket-client
+.venv/bin/python Retro-UI-py
+```
+
+*(On Ubuntu/Debian, install `python3-venv` and `python3-pip` via `sudo apt install python3 python3-pip python3-venv` if needed.)*
+
+### Windows (PowerShell)
+
+```powershell
+cd C:\Path\To\ha-tui
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+pip install requests websocket-client windows-curses
+.venv\Scripts\python.exe Retro-UI-py
+```
+
+*(If PowerShell blocks script activation, run `Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser` first.)*
+
+---
+
+## First-Time Setup
+
+### 1. Create a Long-Lived Access Token in Home Assistant
+1. Open Home Assistant in your browser.
+2. Click your profile picture (bottom-left) → **Security**.
+3. Scroll down to **Long-lived access tokens**, create a token, and copy it.
+
+### 2. Guided Startup Wizard
+On first launch (no editing of source code required):
+1. **Select Language**: Choose **English (Default)** or **Norsk**.
+2. **Connection & Profile Setup**: Enter a profile name (e.g. `Home`), your **HA URL** (e.g. `http://192.168.1.10:8123`), your **Token**, and an optional **Read-Only PIN**.
+3. Select **[ Test and save connection ]** — the app verifies `/api/` and saves your config automatically.
+
+### Configuration Files
+- **`~/.ha_dos_tui.conf`** (`chmod 600`): Stores language, HA URL, token, profiles, theme, view preferences, favorites, Watch list, optional `/config` YAML path for XREF/Watchman, Read-Only settings, and encrypted PIN hash.
+- **`~/.ha_dos_wallboards.json`**: Stores custom Wallboards, grid layouts, and tile configurations.
+- **`~/.ha_dos_macros.json`**: Stores your custom TSO macros/aliases (`macro add` / `Tools → TSO Macros`).
+
+### Command-Line Flags
+
+```bash
+python3 Retro-UI-py --lang en            # Launch in English (default) or Norwegian (--lang no)
+python3 Retro-UI-py --setup              # Open connection setup menu on startup
+python3 Retro-UI-py --inspector          # Start directly on IBM 3270 Inspector
+python3 Retro-UI-py --sysmon             # Start directly on SysMon (System Health)
+python3 Retro-UI-py --wallboard          # Start directly on Retro Wallboard
+python3 Retro-UI-py --todo               # Start directly on To-Do lists
+python3 Retro-UI-py --readonly           # Start in local Read-Only mode
+python3 Retro-UI-py --profile Cabin      # Start with a specific HA profile
+python3 Retro-UI-py --config ./my.conf   # Use a custom config file path
 ```
 
 ---
 
-## Brukerveiledning
+## User Guide & Hotkeys
 
-### Generell navigasjon & sider
+### Navigation & Pages
 
-| Tast | Handling |
-|------|----------|
-| **:** | Åpne **IBM TSO Kommandolinje** (inline ghost-text + live forslag, `Enter`/`→`/`Tab`/`↓`/`↑`) |
-| **m** eller **F9** | Aktiver/forlat gjennomgående toppmeny (`←`/`→`, `↓`/`Enter`, `ESC`) |
-| **i** eller **F3** | Bytt mellom **Konsoll** og **IBM 3270 Inspektør** |
-| **y** | Åpne/bytt til **SysMon** (Systemhelse & kontroll) |
-| **w** | Åpne/bytt til **Wallboard** (Egne boards & ruter) |
-| **n** eller **Shift+T** | Åpne/bytt til **To-Do-lister** |
-| **Shift+L** | Aktiver / lås opp lokal **Read-Only-mode** (PIN hvis satt) |
-| **Tab / Shift+Tab** | Bytt mellom paneler |
-| **↑ / ↓ / PgUp / PgDn** | Bla i lister, skjemaer og detaljer |
-| **Space** | Toggle enhet (på/av, kjør scene/script) |
-| **+ / -** | Hurtigjuster lysstyrke, temperatur, volum, cover, vifte eller tall |
-| **Enter** | Åpne kontroll-vindu / rediger felt / hopp til Inspektør |
-| **Mus** | Klikk på toppmeny, nedtrekksmenyer, paneler og forslag |
+| Key | Action |
+|-----|--------|
+| **:** | Open **IBM TSO Command Line** (inline autocomplete + live suggestions) |
+| **m** or **F9** | Activate / leave persistent top menu (`←`/`→`, `↓`/`Enter`, `ESC`) |
+| **i** or **F3** | Switch between **Console** and **IBM 3270 Inspector** |
+| **y** | Open / toggle **SysMon** (System Health & Control) |
+| **w** | Open / toggle **Wallboard** |
+| **n** or **Shift+T** | Open / toggle **To-Do Lists** |
+| **Shift+L** | Lock / unlock local **Read-Only mode** (prompts for PIN if set) |
+| **Tab / Shift+Tab** | Move between panels |
+| **↑ / ↓ / PgUp / PgDn** | Scroll lists, forms, and details |
+| **Space** | Toggle entity (on/off, start/pause timer, play/pause media, run scene/script) |
+| **+ / -** | Quick-adjust brightness, temperature, volume, cover, fan, or number |
+| **Enter** | Open control popup / edit field / jump to Inspector |
+| **Mouse** | Click top menu, dropdowns, panels, and TSO suggestions |
 
-### Globale hurtigtaster & debug-verktøy
+### Global Tools & Shortcuts
 
-| Tast | Handling |
-|------|----------|
-| **o** | Åpne **Live WebSocket Event-monitor** |
-| **g** | Åpne **Jinja2 Template-tester** (`/api/template`) |
-| **Shift+E** | Åpne **HA Error Log** (`/api/error_log`) |
-| **Shift+A** | Åpne **Sist utløste automasjoner** (`last_triggered`) |
-| **f** | Legg til / fjern favoritt (`*`) |
-| **Shift+W** | Legg til / fjern fra live **Watch-stripe** (maks 4) |
-| **x** | Eksporter entitet (JSON), historikk (CSV) eller logg (TXT) til `~/ha_exports/` |
-| **p** | Hurtigbytt HA-profil (eller opprett/slett profiler) |
-| **u** | Åpne tilkoblings- og profiloppsett |
-| **l** | Åpne full live-logg |
-| **r** eller **F5** | Oppdater states, områder og historikk fra HA |
-| **t** | Endre tittel i topplinjen |
-| **h** eller **?** | Åpne hjelp og full hurtigtastoversikt |
-| **q** eller **F10** | Lagre konfigurasjon og avslutt |
+| Key | Action |
+|-----|--------|
+| **Shift+R** | Open **XREF Entity Reference Finder** for the selected entity |
+| **Shift+U** | Open **Watchman Dead-References Audit** (missing/broken references) |
+| **Shift+D** | Open **Snapshot Diff & Live Noise Monitor** |
+| **Shift+C** | Open **Calendar & HA Persistent Notifications** |
+| **o** | Open **Live WebSocket Event Monitor** |
+| **g** | Open **Jinja2 Template Tester** (`/api/template`) |
+| **Shift+E** | Open **HA Error Log** (`/api/error_log`) |
+| **Shift+A** | Open **Recently Triggered Automations** (`last_triggered`) |
+| **f** | Toggle favorite (`*`) |
+| **Shift+W** | Add / remove from live **Watch Bar** (max 4 entities) |
+| **x** | Export entity (JSON), history (CSV), logs, XREF, Audit, or Diff report to `~/ha_exports/` |
+| **p** | Switch, create, or delete HA profiles |
+| **u** | Open Connection & Profile setup |
+| **l** | Open full live log viewer |
+| **r** or **F5** | Refresh states, areas, and history from HA |
+| **t** | Edit header bar title |
+| **h** or **?** | Open Help & full hotkey reference |
+| **q** or **F10** | Save configuration and quit |
 
-### Konsoll-spesifikke taster
+### Console-Specific Keys
 
-| Tast | Handling |
-|------|----------|
-| **d** eller **F2** | Bytt mellom favoritt-visning og vanlig visning |
-| **F1** | Sykle visningsmodus (*Domene / Favoritter / Søk*) |
-| **s** / **c** | Søk i alle entiteter / nullstill søk |
+| Key | Action |
+|-----|--------|
+| **d** or **F2** | Toggle Favorites view |
+| **F1** | Cycle view mode (*Domain / Favorites / Search*) |
+| **s** / **c** | Search entities (supports `state:heat`, `=on`, `!=off`) / clear search |
 
-### Inspektør-spesifikke taster (IBM 3270)
+### Inspector-Specific Keys (IBM 3270)
 
-| Tast | Handling |
-|------|----------|
-| **F2** eller **/** | Aktiver live-søk i `SØK ===>` (filtrerer mens du skriver) |
-| **F4** | Filtrer på valgt HA-domene (`ALLE` eller spesifikt domene) |
-| **j** eller **F7** | Sykle nedre panel: **Tabell → Rå JSON → Historikk/Graf** |
-| **v** | Vis historikk og bytt tidsrom (`6t` / `24t` / `72t`) |
-| **k** eller **F6** | Kall valgfri HA-tjeneste med JSON-payload |
-| **e** eller **F8** | Overstyr state direkte (Debug REST API) |
-| **c** | Nullstill søk og domene-filter |
+| Key | Action |
+|-----|--------|
+| **F2** or **/** | Focus live search (`FIND ==>`, supports `state:heat`, `=on`, `!=off`) |
+| **Shift+S** | Open **State Filter & Search Mode** (`ALL` / `STATE` / `STATE=` + active states list) |
+| **b** / **Shift+B** | Toggle mark (`✓`) on entity / Open **Batch Actions** for all marked entities |
+| **F4** | Filter by HA domain (`ALL` or specific domain) |
+| **j** or **F7** | Cycle bottom panel: **Table → Raw JSON → History/Chart** |
+| **v** | Show history and cycle range (`6h` / `24h` / `72h`) |
+| **k** or **F6** | Call any HA service with JSON payload |
+| **e** or **F8** | Debug REST state override |
+| **c** | Clear search, search mode, and domain filter |
 
-### Wallboard-spesifikke taster
+### Wallboard-Specific Keys
 
-| Tast | Handling |
-|------|----------|
-| **[** / **]** | Bytt mellom dine lagrede Wallboards |
-| **e** | Rediger valgt rute (tittel, visningstype: Enkel / Graf / Multi / To-Do, velg entiteter) |
-| **b** | Administrer Wallboards (opprett nytt, endre rutenett `2x1`–`4x3`, gi navn, slett) |
-| **1–9** | Hurtig-toggle rute 1–9 (eller åpne To-Do for To-Do-rute) |
-| **Piltaster** | Velg rute (`Space` toggler, `+`/`-` justerer, `Enter` åpner i Inspektør/To-Do) |
+| Key | Action |
+|-----|--------|
+| **Shift+K** | Toggle **Kiosk Fullscreen Mode** (hides header/menu/footer; `K` or `ESC` exits) |
+| **[** / **]** | Switch between saved Wallboards |
+| **e** | Edit selected tile (title, mode: Single / Chart / Multi / Aggregate / To-Do / Calendar / Macro) |
+| **b** | Manage Wallboards (create, resize grid `2x1`–`4x3`, rename, delete) |
+| **1–9** | Quick-toggle tile 1–9 (or run Macro / open To-Do / open Calendar) |
+| **Arrow keys** | Select tile (`Space` toggles/runs macro, `+`/`-` adjusts, `Enter` opens Inspector/To-Do/Calendar) |
 
-### To-Do-spesifikke taster (`n` / `Shift+T`)
+### To-Do-Specific Keys (`n` / `Shift+T`)
 
-| Tast | Handling |
-|------|----------|
-| **Tab** / **←** / **→** | Bytt mellom listekolonne og punktliste |
-| **Space** / **Enter** | Kryss av / gjenåpne valgt punkt |
-| **a** | Legg til nytt punkt (med valgfri forfallsdato) |
-| **e** | Rediger tekst og forfallsdato på valgt punkt |
-| **d** | Slett valgt punkt |
-| **x** | Rydd alle fullførte punkter i listen |
-| **v** | Vis / skjul fullførte punkter |
+| Key | Action |
+|-----|--------|
+| **Tab** / **←** / **→** | Switch between To-Do lists and items |
+| **Space** / **Enter** | Check off / reopen selected item |
+| **a** | Add new item (with optional due date) |
+| **e** | Edit item text and due date |
+| **d** | Delete item |
+| **x** | Clear all completed items |
+| **v** | Show / hide completed items |
 
-### Eksempler på IBM TSO-kommandoer (`:`)
+### IBM TSO Command Examples (`:`)
 
 ```text
-go stue                 # Live-filtrerer entiteter (domene valgfritt) – velg med ↓ og Enter
-go l.st                 # Kortform med domene-prefix (light.* med 'st')
-dim light.stue_tak 50%  # Sett lysstyrke (viser kun lys og ferdige %-forslag underveis)
-temp climate.stue 22.5  # Sett temperatur
-vol media_player.tv 35% # Sett volum
-on / off / toggle <id>  # Slå på, av eller bytt tilstand
-set <id> <state>        # Debug REST state override
-call light.turn_on {"entity_id":"light.stue_tak","brightness":180}
-watch sensor.ute_temp   # Pin entitet til live Watch-stripe
-theme neon              # Bytt tema til Neon Grønn/Sort
-profile Hytte           # Bytt til annen HA-profil
-page sysmon             # Bytt side (konsoll / inspektør / sysmon / wallboard)
-tmpl {{ now() }}        # Evaluer Jinja2-mal direkte
-reload automations      # Reload automations / scripts / scenes / templates / core
-export light.stue_tak   # Eksporter entitet som JSON til ~/ha_exports/
+go living                 # Live-filters entities (domain optional) – pick with ↓ and Enter
+go l.st                   # Domain-prefix shorthand (light.* matching 'st')
+find light =on            # Search Inspector with smart state syntax (also state:heat, !=off)
+state heat                # Filter Inspector directly by state (with live state autocomplete)
+refs sensor.living_lux    # XREF: find all references across dashboards, automations, YAML, etc.
+audit                     # Watchman: find all missing/unavailable referenced entity IDs
+diff  |  activity         # Snapshot Diff & Live Noise / Activity Monitor
+traces automation.evening # View step-by-step Automation Traces
+registry                  # Audit disabled, hidden, and no-area Entity Registry entries
+cal  |  alerts            # Open upcoming Calendar events & HA Persistent Notifications
+macro add movie dim light.living 15%; off light.kitchen  # Create custom macro (run via :movie)
+dim light.living 50%      # Set brightness (filters lights + suggests % presets)
+temp climate.living 22.5  # Set target temperature
+vol media_player.tv 35%   # Set volume
+on / off / toggle <id>    # Turn on/off or toggle (works on timers, covers, media, lights, etc.)
+set <id> <state>          # Debug REST state override
+call light.turn_on {"entity_id":"light.living","brightness":180}
+watch sensor.outdoor_temp # Pin entity to live Watch Bar
+lang en  |  lang no       # Switch UI language live (English / Norwegian)
+theme neon                # Switch theme (e.g. Neon Green/Black, IBM 3270, Commodore 64)
+profile Cabin             # Switch active HA profile
+page sysmon               # Switch page (console / inspector / sysmon / wallboard / todo)
+tmpl {{ now() }}          # Evaluate Jinja2 template against HA
+reload automations        # Reload automations / scripts / scenes / templates / core
+export light.living       # Export entity as JSON to ~/ha_exports/
 ```
 
 ---
 
-## Skjermbilder
+## Roadmap / Planned Features
+
+### Entity ID Rename & Cross-Reference Refactoring *(Planned)*
+Currently, **XREF (`Shift+R`)** and **Watchman (`Shift+U`)** are intentionally **read-only** discovery tools, and automated `entity_id` renaming across all references is not yet implemented.
+
+**Why not yet?** While renaming an entity in Home Assistant's Entity Registry is straightforward via WebSocket, safely rewriting *every* reference without breaking a live smart home has important Home Assistant API limitations:
+- Home Assistant's API does not expose write access to manually authored YAML files (`configuration.yaml`, `!include` files, YAML-mode dashboards) or internal helper groups stored in `config_entries`.
+- Dynamic Jinja2 templates (e.g., constructing entity IDs with variables) and external integrations (Node-RED, Grafana, voice assistants) cannot be reliably rewritten automatically.
+
+**What's planned:** A future update will add a safe, opt-in **Rename & Refactor** workflow built on top of the existing XREF engine — featuring a **dry-run preview** separating auto-updatable targets (Entity Registry, storage dashboards, UI automations/scripts/scenes, Retro-UI config) from manual checklist items, **automatic JSON backups** before any write, and strict Read-Only protection.
+
+---
+
+## Screenshots
 
 <img width="1171" height="699" alt="Skjermbilde 2026-05-26 kl  13 22 38" src="https://github.com/user-attachments/assets/6f7c7d8e-da30-4f30-9bdb-8989c72f7c76" />
 <img width="1169" height="703" alt="Skjermbilde 2026-05-26 kl  13 30 30" src="https://github.com/user-attachments/assets/0b64751c-54eb-4081-81a1-416ac11a15dc" />
