@@ -231,6 +231,16 @@ reload automations        # Reload automations / scripts / scenes / templates / 
 export light.living       # Export entity as JSON to ~/ha_exports/
 ```
 
+
+## Bidra
+
+Har du ideer til nye funksjoner, funnet en feil, eller vil legge til et nytt retro-tema? Pull requests og Issues er hjertelig velkomne!
+
+## Lisens & Ansvarsfraskrivelse
+
+Dette prosjektet er lisensiert under [GNU General Public License v3.0](LICENSE) – du står fritt til å bruke, endre og dele det videre, men alle distribuerte endringer og videreutviklinger må også være åpen kildekode under samme lisens.
+
+Programvaren leveres «som den er» (as is), uten garantier av noe slag. Bruk skjer på eget ansvar. Verktøyet gir tilgang til kraftige funksjoner (som `set` / REST state override og direkte tjenestekall) – ta gjerne backup av Home Assistant før du eksperimenterer.
 ---
 
 ## Roadmap / Planned Features
@@ -248,10 +258,18 @@ Currently, **XREF (`Shift+R`)** and **Watchman (`Shift+U`)** are intentionally *
 
 ## Screenshots
 
-<img width="1171" height="699" alt="Skjermbilde 2026-05-26 kl  13 22 38" src="https://github.com/user-attachments/assets/6f7c7d8e-da30-4f30-9bdb-8989c72f7c76" />
-<img width="1169" height="703" alt="Skjermbilde 2026-05-26 kl  13 30 30" src="https://github.com/user-attachments/assets/0b64751c-54eb-4081-81a1-416ac11a15dc" />
-<img width="1168" height="698" alt="Skjermbilde 2026-05-26 kl  13 29 45" src="https://github.com/user-attachments/assets/48d35aed-1b32-4331-9a0f-f1f2cb3a9a5b" />
-<img width="1170" height="701" alt="Skjermbilde 2026-05-26 kl  13 29 35" src="https://github.com/user-attachments/assets/9e5e8561-6aad-4ce0-aaa6-640445019fb9" />
-<img width="1174" height="701" alt="Skjermbilde 2026-05-26 kl  13 29 23" src="https://github.com/user-attachments/assets/1634c058-d374-4ffa-a303-fbd9fcfb9194" />
-<img width="1168" height="703" alt="Skjermbilde 2026-05-26 kl  13 28 39" src="https://github.com/user-attachments/assets/8bc31c5e-c4a6-4d8f-825e-f8d59518e8d3" />
-<img width="1169" height="701" alt="Skjermbilde 2026-05-26 kl  13 28 30" src="https://github.com/user-attachments/assets/a5b76a8f-3434-4f8e-bcbd-2fee37047c3c" />
+<img width="1290" height="1314" alt="image" src="https://github.com/user-attachments/assets/aa5988b1-47f1-42ec-ad03-959d812faf16" />
+<img width="1290" height="1330" alt="image" src="https://github.com/user-attachments/assets/541352f8-37d5-46d7-babf-fdad3147309c" />
+<img width="1290" height="1329" alt="image" src="https://github.com/user-attachments/assets/56fcc6ab-212a-434c-89e0-79e1664524c2" />
+<img width="1290" height="1291" alt="image" src="https://github.com/user-attachments/assets/271a4878-eed4-4730-8adc-1cd842a92039" />
+<img width="1290" height="1321" alt="image" src="https://github.com/user-attachments/assets/89fe1989-0a4e-4e2e-9561-d7d84c83e78c" />
+<img width="1290" height="1304" alt="image" src="https://github.com/user-attachments/assets/d25811e7-3b8d-44e8-9a17-58a0c01b47f8" />
+<img width="1290" height="1347" alt="image" src="https://github.com/user-attachments/assets/aded929a-dca9-4100-9d97-c74103a9b57c" />
+<img width="1290" height="1347" alt="image" src="https://github.com/user-attachments/assets/f0b0868f-6b3f-496d-8f53-97ad49abccb8" />
+<img width="1290" height="1298" alt="image" src="https://github.com/user-attachments/assets/b5785435-4879-4993-953a-eb13c91f9c28" />
+<img width="1290" height="1347" alt="image" src="https://github.com/user-attachments/assets/73ebcf6a-bba1-4999-960d-5932bcbd937d" />
+<img width="1290" height="1322" alt="image" src="https://github.com/user-attachments/assets/bc2ab1f3-00a8-426b-acd7-cfbe5e3a7610" />
+<img width="1290" height="1329" alt="image" src="https://github.com/user-attachments/assets/34cfee17-af0f-4017-9c31-556cb152d418" />
+<img width="1290" height="1314" alt="image" src="https://github.com/user-attachments/assets/df9b5060-ab45-41ac-821b-f7931faf6e58" />
+<img width="1290" height="1305" alt="image" src="https://github.com/user-attachments/assets/296cadca-7cb5-48de-8ba3-468646cc4bee" />
+
