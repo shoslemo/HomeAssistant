@@ -258,18 +258,15 @@ Currently, **XREF (`Shift+R`)** and **Watchman (`Shift+U`)** are intentionally *
 
 ## Screenshots
 
-<img width="1290" height="1314" alt="image" src="https://github.com/user-attachments/assets/aa5988b1-47f1-42ec-ad03-959d812faf16" />
-<img width="1290" height="1330" alt="image" src="https://github.com/user-attachments/assets/541352f8-37d5-46d7-babf-fdad3147309c" />
-<img width="1290" height="1329" alt="image" src="https://github.com/user-attachments/assets/56fcc6ab-212a-434c-89e0-79e1664524c2" />
-<img width="1290" height="1291" alt="image" src="https://github.com/user-attachments/assets/271a4878-eed4-4730-8adc-1cd842a92039" />
-<img width="1290" height="1321" alt="image" src="https://github.com/user-attachments/assets/89fe1989-0a4e-4e2e-9561-d7d84c83e78c" />
-<img width="1290" height="1304" alt="image" src="https://github.com/user-attachments/assets/d25811e7-3b8d-44e8-9a17-58a0c01b47f8" />
-<img width="1290" height="1347" alt="image" src="https://github.com/user-attachments/assets/aded929a-dca9-4100-9d97-c74103a9b57c" />
-<img width="1290" height="1347" alt="image" src="https://github.com/user-attachments/assets/f0b0868f-6b3f-496d-8f53-97ad49abccb8" />
-<img width="1290" height="1298" alt="image" src="https://github.com/user-attachments/assets/b5785435-4879-4993-953a-eb13c91f9c28" />
-<img width="1290" height="1347" alt="image" src="https://github.com/user-attachments/assets/73ebcf6a-bba1-4999-960d-5932bcbd937d" />
-<img width="1290" height="1322" alt="image" src="https://github.com/user-attachments/assets/bc2ab1f3-00a8-426b-acd7-cfbe5e3a7610" />
-<img width="1290" height="1329" alt="image" src="https://github.com/user-attachments/assets/34cfee17-af0f-4017-9c31-556cb152d418" />
-<img width="1290" height="1314" alt="image" src="https://github.com/user-attachments/assets/df9b5060-ab45-41ac-821b-f7931faf6e58" />
-<img width="1290" height="1305" alt="image" src="https://github.com/user-attachments/assets/296cadca-7cb5-48de-8ba3-468646cc4bee" />
+<img width="708" height="560" alt="Skjermbilde 2026-12-25 kl  12 46 39" src="https://github.com/user-attachments/assets/bd3671aa-5fb7-4dc7-b8f7-5c4fe44b54dc" />
+<img width="349" height="230" alt="Skjermbilde 2026-12-25 kl  12 46 26" src="https://github.com/user-attachments/assets/ce288a62-2a41-4b98-a9dd-9c0ff7e521df" />
+<img width="243" height="292" alt="Skjermbilde 2026-12-25 kl  12 46 08" src="https://github.com/user-attachments/assets/fcec9156-f3f8-44e9-8283-47939eedfd61" />
+<img width="507" height="383" alt="Skjermbilde 2026-12-25 kl  12 45 59" src="https://github.com/user-attachments/assets/b9d9a833-b1cf-474f-87df-03cb7ea94522" />
+<img width="1692" height="1058" alt="Skjermbilde 2026-12-25 kl  12 45 41" src="https://github.com/user-attachments/assets/d5aff856-0d86-453f-a6dc-5d2e332e8021" />
+<img width="1700" height="1055" alt="Skjermbilde 2026-12-25 kl  12 44 04" src="https://github.com/user-attachments/assets/79644a9a-908f-4490-b0e2-c866590f7fb6" />
+<img width="1688" height="1048" alt="Skjermbilde 2026-12-25 kl  12 43 36" src="https://github.com/user-attachments/assets/69d7d1c1-c644-4ea3-80eb-612ab2908438" />
+<img width="1691" height="1047" alt="Skjermbilde 2026-12-25 kl  12 42 51" src="https://github.com/user-attachments/assets/2cf87ce4-9eee-483e-85f2-21c375f60b3f" />
+<img width="1693" height="1052" alt="Skjermbilde 2026-12-25 kl  12 42 31" src="https://github.com/user-attachments/assets/4063fe29-cd62-496f-996a-9ed6d291772c" />
+<img width="1701" height="1064" alt="Skjermbilde 2026-12-25 kl  12 42 13" src="https://github.com/user-attachments/assets/45c7527d-eeb1-46ce-93b4-9f5aa574940b" />
+
 
