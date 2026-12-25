@@ -34,7 +34,7 @@ except ImportError:
 # HOME ASSISTANT PYTHON. 80'S RETRO & IBM 3270 MAINFRAME INTERFACE
 # // SONDRE HOSLEMO \\
 
-APP_VERSION = "3.0.0"
+APP_VERSION = "3.0.1"
 
 DEFAULT_HA_URL = ""
 DEFAULT_TOKEN = ""
@@ -255,7 +255,8 @@ BIG_DIGITS = {
 }
 
 TSO_COMMANDS = [
-    "on", "off", "toggle", "dim", "temp", "vol", "pos",
+    "on", "off", "toggle", "scene", "activate", "run", "trigger", "press",
+    "dim", "temp", "vol", "pos",
     "set", "call", "go", "find", "state", "refs", "audit", "diff",
     "activity", "traces", "registry", "macro", "cal", "alerts",
     "watch", "unwatch", "theme", "profile", "page", "lang",
@@ -7552,6 +7553,11 @@ def get_tso_command_meta():
         ("on",      L("Turn on entity / open cover / play media / start timer", "Slå på entitet / åpne cover / spill media / start timer"), True),
         ("off",     L("Turn off entity / close cover / pause media / cancel timer", "Slå av entitet / lukk cover / pause media / avbryt timer"), True),
         ("toggle",  L("Toggle entity state", "Bytt tilstand (toggle) på entitet"), True),
+        ("scene",   L("Activate scene (filters scene.*, opt. transition sec)", "Aktiver scene (filtrerer scene.*, valgfri transition sek)"), True),
+        ("activate",L("Alias for 'scene' – activate a Home Assistant scene", "Alias for 'scene' – aktiver en Home Assistant-scene"), True),
+        ("run",     L("Run a script (filters script.*)", "Kjør et script (filtrerer script.*)"), True),
+        ("trigger", L("Trigger an automation (filters automation.*)", "Utløs en automasjon (filtrerer automation.*)"), True),
+        ("press",   L("Press a button entity (filters button.*)", "Trykk på en button-entitet (filtrerer button.*)"), True),
         ("dim",     L("Set light brightness (0-100% / 0-255)", "Sett lysstyrke på lys (0-100% / 0-255)"), True),
         ("temp",    L("Set climate temperature setpoint", "Sett temperatur-settpunkt på klima"), True),
         ("vol",     L("Set media_player volume (0-100% / 0.0-1.0)", "Sett volum på media_player (0-100% / 0.0-1.0)"), True),
@@ -7625,26 +7631,45 @@ def get_tso_common_services():
 TSO_COMMON_SERVICES = get_tso_common_services()
 
 
-def resolve_entity_arg(arg):
-    """Finner eksakt entity_id eller beste delstrengs-treff fra HA-entitetene."""
+def resolve_entity_arg(arg, preferred_domains=None):
+    """Finner eksakt entity_id eller beste delstrengs-treff fra HA-entitetene.
+    Når preferred_domains er angitt, prioriteres entiteter i disse domenene først."""
     a = (arg or "").strip().lower()
     if not a:
         return None
+    pref = set(preferred_domains) if preferred_domains else None
     with entities_lock:
         if a in entity_by_id:
             return entity_by_id[a]
-        exact_suffix = [e for e in entities if e["entity_id"].lower().endswith("." + a)]
+        all_ents = list(entities)
+
+    def _find_in(pool):
+        exact_suffix = [e for e in pool if e["entity_id"].lower().endswith("." + a)]
         if len(exact_suffix) == 1:
             return exact_suffix[0]
+        if exact_suffix:
+            exact_suffix.sort(key=lambda e: len(e["entity_id"]))
+            return exact_suffix[0]
         matches = [
-            e for e in entities
+            e for e in pool
             if a in e["entity_id"].lower()
             or a in str(e.get("attributes", {}).get("friendly_name", "")).lower()
         ]
-    if matches:
-        matches.sort(key=lambda e: (not e["entity_id"].lower().startswith(a), len(e["entity_id"])))
-        return matches[0]
-    return None
+        if matches:
+            matches.sort(key=lambda e: (
+                not e["entity_id"].lower().startswith(a),
+                not e["entity_id"].lower().split(".", 1)[-1].startswith(a),
+                len(e["entity_id"]),
+            ))
+            return matches[0]
+        return None
+
+    if pref and "." not in a:
+        pref_pool = [e for e in all_ents if e["entity_id"].split(".", 1)[0] in pref]
+        hit = _find_in(pref_pool)
+        if hit:
+            return hit
+    return _find_in(all_ents)
 
 
 def tso_rank_entity_suggestions(cmd, query, prefix_head, needs_more=False, max_items=60):
@@ -7652,6 +7677,11 @@ def tso_rank_entity_suggestions(cmd, query, prefix_head, needs_more=False, max_i
     Fungerer både uten domene (søker i ID, navn og område) og ekstra presist med domene først."""
     q = (query or "").strip().lower()
     strict_domains = {
+        "scene": {"scene"},
+        "activate": {"scene"},
+        "run": {"script"},
+        "trigger": {"automation"},
+        "press": {"button"},
         "dim": {"light"},
         "temp": {"climate"},
         "vol": {"media_player"},
@@ -7814,7 +7844,7 @@ def tso_get_suggestions(buffer):
 
     # 2) Argument 1-posisjon
     if arg_idx == 1:
-        if cmd in ("on", "off", "toggle", "go", "insp", "watch", "unwatch", "export", "refs"):
+        if cmd in ("on", "off", "toggle", "scene", "activate", "run", "trigger", "press", "go", "insp", "watch", "unwatch", "export", "refs"):
             return tso_rank_entity_suggestions(cmd, cur_arg, prefix_head, needs_more=False)
         if cmd == "traces":
             q_tr = cur_arg.lower()
@@ -7961,6 +7991,8 @@ def tso_get_suggestions(buffer):
     if arg_idx == 2:
         q = cur_arg.lower()
         val_presets = {
+            "scene": [("1", L("Transition: 1 sec", "Overgang: 1 sek")), ("2", L("Transition: 2 sec", "Overgang: 2 sek")), ("5", L("Transition: 5 sec", "Overgang: 5 sek")), ("10", L("Transition: 10 sec", "Overgang: 10 sek"))],
+            "activate": [("1", L("Transition: 1 sec", "Overgang: 1 sek")), ("2", L("Transition: 2 sec", "Overgang: 2 sek")), ("5", L("Transition: 5 sec", "Overgang: 5 sek")), ("10", L("Transition: 10 sec", "Overgang: 10 sek"))],
             "dim": [("100%", L("Full brightness", "Full lysstyrke")), ("75%", L("High", "Høy")), ("50%", L("Half", "Halv")), ("25%", L("Dimmed", "Dempet")), ("10%", L("Nightlight", "Nattlys")), ("0%", L("Turn off", "Slå av"))],
             "temp": [("18", "18 °C"), ("20", "20 °C"), ("21", "21 °C"), ("22", "22 °C"), ("23", "23 °C"), ("24", "24 °C")],
             "vol": [("100%", L("Max", "Maks")), ("70%", L("High", "Høy")), ("50%", L("Medium", "Middels")), ("30%", L("Low", "Lav")), ("15%", L("Quiet", "Stille")), ("0%", "Mute")],
@@ -8026,6 +8058,9 @@ def execute_tso_command(stdscr, cmd_line, state, _macro_depth=0):
     if cmd == "help":
         tso_help = [
             f"on / off / toggle <entity_id>    : {L('Turn on, off, or toggle entity', 'Slå på, av eller bytt tilstand')}",
+            f"scene / activate <scene> [sec]   : {L('Activate scene (opt. transition seconds)', 'Aktiver scene (valgfri transition i sek)')}",
+            f"run <script> | trigger <auto>    : {L('Run script / trigger automation', 'Kjør script / utløs automasjon')}",
+            f"press <button_id>                : {L('Press a button entity', 'Trykk på en button-entitet')}",
             f"dim <light_id> <0-100%|0-255>    : {L('Set brightness (e.g. dim light.living 50%)', 'Sett lysstyrke (f.eks. dim light.stue 50%)')}",
             f"temp <climate_id> <temp>         : {L('Set temperature (e.g. temp climate.living 22)', 'Sett temperatur (f.eks. temp climate.stue 22)')}",
             f"vol <media_id> <0-100%|0.0-1.0>  : {L('Set volume (e.g. vol media_player.tv 35%)', 'Sett volum (f.eks. vol media_player.tv 35%)')}",
@@ -8221,7 +8256,7 @@ def execute_tso_command(stdscr, cmd_line, state, _macro_depth=0):
         return True, L("Closed Snapshot Diff.", "Lukket Snapshot Diff.")
 
     if cmd == "traces":
-        ent = resolve_entity_arg(args[0]) if args else None
+        ent = resolve_entity_arg(args[0], preferred_domains={"automation"}) if args else None
         if stdscr is None:
             if not ent:
                 return False, L("Usage: traces <automation_id>", "Bruk: traces <automation_id>")
@@ -8365,10 +8400,72 @@ def execute_tso_command(stdscr, cmd_line, state, _macro_depth=0):
             return True, f"OK: {eid} → {srv}"
         return False, f"Feil ved {dom}.{srv} på {eid}"
 
+    if cmd in ("scene", "activate"):
+        if not args:
+            return False, L("Usage: scene <scene_id> [transition_sec]", "Bruk: scene <scene_id> [transition_sek]")
+        ent = resolve_entity_arg(args[0], preferred_domains={"scene"})
+        if not ent:
+            return False, L(f"Scene not found: {args[0]}", f"Fant ikke scene: {args[0]}")
+        eid = ent["entity_id"]
+        payload = {"entity_id": eid}
+        trans_txt = ""
+        if len(args) >= 2:
+            raw_t = args[1].strip().lower().rstrip("s")
+            try:
+                t_sec = max(0.0, float(raw_t.replace(",", ".")))
+                payload["transition"] = t_sec
+                trans_txt = f" (transition={t_sec:g}s)"
+            except ValueError:
+                return False, L(f"Invalid transition time: {args[1]}", f"Ugyldig overgangstid: {args[1]}")
+        if ha_call_service("scene", "turn_on", payload):
+            add_log_entry("DU", f"[TSO] scene.turn_on {eid}{trans_txt}")
+            ha_get_single_state(eid)
+            return True, L(f"Activated scene: {eid}{trans_txt}", f"Aktiverte scene: {eid}{trans_txt}")
+        return False, L(f"Error activating scene {eid}", f"Feil ved aktivering av scene {eid}")
+
+    if cmd == "run":
+        if not args:
+            return False, L("Usage: run <script_id>", "Bruk: run <script_id>")
+        ent = resolve_entity_arg(args[0], preferred_domains={"script"})
+        if not ent:
+            return False, L(f"Script not found: {args[0]}", f"Fant ikke script: {args[0]}")
+        eid = ent["entity_id"]
+        if ha_call_service("script", "turn_on", {"entity_id": eid}):
+            add_log_entry("DU", f"[TSO] script.turn_on {eid}")
+            ha_get_single_state(eid)
+            return True, L(f"Ran script: {eid}", f"Kjørte script: {eid}")
+        return False, L(f"Error running script {eid}", f"Feil ved kjøring av script {eid}")
+
+    if cmd == "trigger":
+        if not args:
+            return False, L("Usage: trigger <automation_id>", "Bruk: trigger <automation_id>")
+        ent = resolve_entity_arg(args[0], preferred_domains={"automation"})
+        if not ent:
+            return False, L(f"Automation not found: {args[0]}", f"Fant ikke automasjon: {args[0]}")
+        eid = ent["entity_id"]
+        if ha_call_service("automation", "trigger", {"entity_id": eid}):
+            add_log_entry("DU", f"[TSO] automation.trigger {eid}")
+            ha_get_single_state(eid)
+            return True, L(f"Triggered automation: {eid}", f"Utløste automasjon: {eid}")
+        return False, L(f"Error triggering automation {eid}", f"Feil ved utløsing av automasjon {eid}")
+
+    if cmd == "press":
+        if not args:
+            return False, L("Usage: press <button_id>", "Bruk: press <button_id>")
+        ent = resolve_entity_arg(args[0], preferred_domains={"button"})
+        if not ent:
+            return False, L(f"Button not found: {args[0]}", f"Fant ikke knapp: {args[0]}")
+        eid = ent["entity_id"]
+        if ha_call_service("button", "press", {"entity_id": eid}):
+            add_log_entry("DU", f"[TSO] button.press {eid}")
+            ha_get_single_state(eid)
+            return True, L(f"Pressed button: {eid}", f"Trykket på knapp: {eid}")
+        return False, L(f"Error pressing button {eid}", f"Feil ved trykk på knapp {eid}")
+
     if cmd == "dim":
         if len(args) < 2:
             return False, "Bruk: dim <light_id> <0-100%|0-255>"
-        ent = resolve_entity_arg(args[0])
+        ent = resolve_entity_arg(args[0], preferred_domains={"light"})
         if not ent:
             return False, f"Fant ikke lys: {args[0]}"
         val_s = args[1].strip()
@@ -8394,7 +8491,7 @@ def execute_tso_command(stdscr, cmd_line, state, _macro_depth=0):
     if cmd == "temp":
         if len(args) < 2:
             return False, "Bruk: temp <climate_id> <grader>"
-        ent = resolve_entity_arg(args[0])
+        ent = resolve_entity_arg(args[0], preferred_domains={"climate"})
         if not ent:
             return False, f"Fant ikke klima-entitet: {args[0]}"
         try:
@@ -8411,7 +8508,7 @@ def execute_tso_command(stdscr, cmd_line, state, _macro_depth=0):
     if cmd == "vol":
         if len(args) < 2:
             return False, "Bruk: vol <media_id> <0-100%|0.0-1.0>"
-        ent = resolve_entity_arg(args[0])
+        ent = resolve_entity_arg(args[0], preferred_domains={"media_player"})
         if not ent:
             return False, f"Fant ikke media_player: {args[0]}"
         val_s = args[1].strip()
@@ -8430,7 +8527,7 @@ def execute_tso_command(stdscr, cmd_line, state, _macro_depth=0):
     if cmd == "pos":
         if len(args) < 2:
             return False, "Bruk: pos <cover_id> <0-100>"
-        ent = resolve_entity_arg(args[0])
+        ent = resolve_entity_arg(args[0], preferred_domains={"cover"})
         if not ent:
             return False, f"Fant ikke cover: {args[0]}"
         try:
@@ -11162,6 +11259,7 @@ def main(stdscr, force_setup=False, start_page_override=None, cli_profile=None, 
                         wallboards_data["active_board"] = (wallboards_data.get("active_board", 0) + 1) % len(boards)
                         state["wall_selected"] = 0
                         save_wallboards()
+                elif key == ord("e") and wall_meta:
                     wallboard_edit_tile_dialog(stdscr, wall_meta[0], state["wall_selected"])
                 elif key == ord("b"):
                     wallboard_manage_boards_dialog(stdscr, state, favorites_list)

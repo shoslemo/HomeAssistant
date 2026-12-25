@@ -232,6 +232,10 @@ registry                  # Audit disabled, hidden, and no-area Entity Registry 
 cal  |  alerts            # Open upcoming Calendar events & HA Persistent Notifications
 macro add movie dim light.living 15%; off light.kitchen  # Create custom macro (run via :movie)
 dim light.living 50%      # Set brightness (filters lights + suggests % presets)
+scene movie 2             # Activate scene (filters scene.*, optional transition sec; alias: activate)
+run morning_routine       # Run a script (filters script.*)
+trigger evening_lights    # Trigger an automation (filters automation.*)
+press restart_router      # Press a button entity (filters button.*)
 temp climate.living 22.5  # Set target temperature
 vol media_player.tv 35%   # Set volume
 on / off / toggle <id>    # Turn on/off or toggle (works on timers, covers, media, lights, etc.)
