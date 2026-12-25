@@ -1,0 +1,246 @@
+name: Build & Release Installers
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "Publish a GitHub Release (uncheck for dry-run artifact test build)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  check-version:
+    name: Check APP_VERSION
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      tag: ${{ steps.ver.outputs.tag }}
+      should_build: ${{ steps.ver.outputs.should_build }}
+      should_publish: ${{ steps.ver.outputs.should_publish }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Extract APP_VERSION and decide build/release
+        id: ver
+        shell: bash
+        run: |
+          VERSION=$(python3 -c '
+          import re, pathlib
+          txt = pathlib.Path("Retro-UI-py").read_text(encoding="utf-8")
+          m = re.search(r"^APP_VERSION\s*=\s*[\"'\'']([^\"'\'']+)[\"'\'']", txt, re.M)
+          if not m:
+              raise SystemExit("APP_VERSION not found in Retro-UI-py")
+          print(m.group(1).strip())
+          ')
+          TAG="v${VERSION}"
+          echo "Detected APP_VERSION=${VERSION} (tag ${TAG})"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+          TAG_EXISTS=$(git ls-remote --tags origin "refs/tags/${TAG}" | wc -l | tr -d ' ')
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+            if [ "${{ inputs.publish_release }}" = "true" ]; then
+              echo "should_publish=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "should_publish=false" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            if [ "$TAG_EXISTS" = "0" ]; then
+              echo "Tag ${TAG} does not exist yet -> building and publishing release!"
+              echo "should_build=true" >> "$GITHUB_OUTPUT"
+              echo "should_publish=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "Tag ${TAG} already exists -> skipping release build (bump APP_VERSION to trigger a new release)."
+              echo "should_build=false" >> "$GITHUB_OUTPUT"
+              echo "should_publish=false" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+
+  build-windows:
+    name: Build Windows (Portable EXE + Setup Installer)
+    needs: check-version
+    if: needs.check-version.outputs.should_build == 'true'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install build dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          pip install requests websocket-client windows-curses pyinstaller
+
+      - name: Build standalone Windows executable (PyInstaller)
+        shell: pwsh
+        run: |
+          Copy-Item Retro-UI-py ha_retro_tui.py
+          pyinstaller --onefile --console --clean --name ha-retro-tui --hidden-import _curses --hidden-import curses ha_retro_tui.py
+          .\dist\ha-retro-tui.exe --version
+          New-Item -ItemType Directory -Force -Path release | Out-Null
+          Copy-Item dist\ha-retro-tui.exe "release\ha-retro-tui-v${{ needs.check-version.outputs.version }}-windows-x64.exe"
+
+      - name: Build Windows Setup installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $iscc = Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
+          if (-not $iscc) {
+            $fallback = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+            if (Test-Path $fallback) { $iscc = $fallback }
+          }
+          if (-not $iscc) {
+            choco install innosetup -y
+            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+          & $iscc "/DAppVersion=${{ needs.check-version.outputs.version }}" "/DSourceExe=..\dist\ha-retro-tui.exe" "/DOutputDir=..\release" "packaging\windows_installer.iss"
+          Get-ChildItem release
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: release/*
+
+  build-macos:
+    name: Build macOS (${{ matrix.arch }} Portable + PKG Installer)
+    needs: check-version
+    if: needs.check-version.outputs.should_build == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install build dependencies
+        run: |
+          python3 -m pip install --upgrade pip
+          pip install requests websocket-client pyinstaller
+
+      - name: Build standalone macOS binary & .pkg installer
+        run: |
+          VER="${{ needs.check-version.outputs.version }}"
+          ARCH="${{ matrix.arch }}"
+          cp Retro-UI-py ha_retro_tui.py
+          pyinstaller --onefile --console --clean --name ha-retro-tui ha_retro_tui.py
+          ./dist/ha-retro-tui --version
+
+          mkdir -p release
+          tar -C dist -czf "release/ha-retro-tui-v${VER}-macos-${ARCH}.tar.gz" ha-retro-tui
+          bash packaging/build_macos_pkg.sh dist/ha-retro-tui "${VER}" "${ARCH}" "release/HA-Retro-TUI-v${VER}-macOS-${ARCH}.pkg"
+          ls -lh release/
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos-${{ matrix.arch }}
+          path: release/*
+
+  build-linux:
+    name: Build Linux (x64 Portable)
+    needs: check-version
+    if: needs.check-version.outputs.should_build == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install build dependencies
+        run: |
+          python3 -m pip install --upgrade pip
+          pip install requests websocket-client pyinstaller
+
+      - name: Build standalone Linux binary
+        run: |
+          VER="${{ needs.check-version.outputs.version }}"
+          cp Retro-UI-py ha_retro_tui.py
+          pyinstaller --onefile --console --clean --name ha-retro-tui ha_retro_tui.py
+          ./dist/ha-retro-tui --version
+
+          mkdir -p release
+          tar -C dist -czf "release/ha-retro-tui-v${VER}-linux-x64.tar.gz" ha-retro-tui
+          ls -lh release/
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: release/*
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [check-version, build-windows, build-macos, build-linux]
+    if: always() && needs.check-version.outputs.should_publish == 'true' && needs.build-windows.result == 'success' && needs.build-macos.result == 'success' && needs.build-linux.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: release-assets
+        run: |
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.check-version.outputs.tag }}
+          VER: ${{ needs.check-version.outputs.version }}
+        run: |
+          cat > release_notes.md <<EOF
+          ## Home Assistant Retro TUI ${TAG}
+
+          Standalone builds & installers — **no Python, \`venv\`, or dependencies required**.
+          100% bilingual UI (**English** default & **Norwegian / Norsk**).
+
+          ### Downloads
+          | Platform | Installer | Standalone / Portable |
+          |----------|-----------|-----------------------|
+          | **Windows (x64)** | \`HA-Retro-TUI-v${VER}-Windows-Setup.exe\` | \`ha-retro-tui-v${VER}-windows-x64.exe\` |
+          | **macOS (Apple Silicon M1–M4)** | \`HA-Retro-TUI-v${VER}-macOS-arm64.pkg\` | \`ha-retro-tui-v${VER}-macos-arm64.tar.gz\` |
+          | **macOS (Intel)** | \`HA-Retro-TUI-v${VER}-macOS-x64.pkg\` | \`ha-retro-tui-v${VER}-macos-x64.tar.gz\` |
+          | **Linux (x64)** | — | \`ha-retro-tui-v${VER}-linux-x64.tar.gz\` |
+
+          ### First-Run Security Note (Unsigned Open-Source Builds)
+          - **Windows SmartScreen:** Click **More info → Run anyway** on first launch.
+          - **macOS Gatekeeper:** Right-click the \`.pkg\` → **Open** (or run \`xattr -d com.apple.quarantine ./ha-retro-tui\` for the portable binary).
+          EOF
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" release-assets/* --clobber
+          else
+            gh release create "${TAG}" release-assets/* \
+              --title "Home Assistant Retro TUI ${TAG}" \
+              --notes-file release_notes.md \
+              --generate-notes
+          fi

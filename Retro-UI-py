@@ -34,6 +34,8 @@ except ImportError:
 # HOME ASSISTANT PYTHON. 80'S RETRO & IBM 3270 MAINFRAME INTERFACE
 # // SONDRE HOSLEMO \\
 
+APP_VERSION = "3.0.0"
+
 DEFAULT_HA_URL = ""
 DEFAULT_TOKEN = ""
 DEFAULT_PROFILE_NAME = "Standard"
@@ -2223,7 +2225,7 @@ def run_retro_boot_sequence(stdscr):
     if not config.get("boot_screen", True):
         return
     lines = [
-        "IBM-HA/3270 MAINFRAME TERMINAL BIOS v4.0  (C) 1984-2026",
+        f"IBM-HA/3270 MAINFRAME TERMINAL BIOS v{APP_VERSION}  (C) 1984-2026",
         "SYSTEM CHECK................ 640K BASE MEMORY OK",
         f"ACTIVE PROFILE.............. {config.get('active_profile', DEFAULT_PROFILE_NAME)}",
         f"TARGET HOST................. {get_host_label()}",
@@ -9228,7 +9230,7 @@ def draw_help_popup(stdscr):
             "  p  |  u                 : Hurtigbytt HA-profil  |  Tilkobling & Profiler",
             "  t  |  r/F5  |  l  |  q  : Tittel  |  Oppdater  |  Full logg  |  Avslutt",
             f"  Språk: {get_language_display_name()} (Oppsett → Språk eller :lang en/no)",
-            f"  Konfig: {CONFIG_PATH}  |  Wallboards: {WALLBOARDS_PATH}",
+            f"  Versjon: v{APP_VERSION}  |  Konfig: {CONFIG_PATH}  |  Wallboards: {WALLBOARDS_PATH}",
         ]
     else:
         help_lines = [
@@ -9263,7 +9265,7 @@ def draw_help_popup(stdscr):
             "  p  |  u                 : Switch HA profile  |  Connection & Profiles",
             "  t  |  r/F5  |  l  |  q  : Title  |  Refresh  |  Full log  |  Quit",
             f"  Language: {get_language_display_name()} (Setup → Language or :lang en/no)",
-            f"  Config: {CONFIG_PATH}  |  Wallboards: {WALLBOARDS_PATH}",
+            f"  Version: v{APP_VERSION}  |  Config: {CONFIG_PATH}  |  Wallboards: {WALLBOARDS_PATH}",
         ]
     stdscr.timeout(-1)
     scroll = 0
@@ -11160,7 +11162,6 @@ def main(stdscr, force_setup=False, start_page_override=None, cli_profile=None, 
                         wallboards_data["active_board"] = (wallboards_data.get("active_board", 0) + 1) % len(boards)
                         state["wall_selected"] = 0
                         save_wallboards()
-                elif key == ord("e") and wall_meta:
                     wallboard_edit_tile_dialog(stdscr, wall_meta[0], state["wall_selected"])
                 elif key == ord("b"):
                     wallboard_manage_boards_dialog(stdscr, state, favorites_list)
@@ -11453,7 +11454,8 @@ def main(stdscr, force_setup=False, start_page_override=None, cli_profile=None, 
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="Home Assistant Retro 80s DOS & IBM 3270 TUI")
+    parser = argparse.ArgumentParser(description=f"Home Assistant Retro 80s DOS & IBM 3270 TUI (v{APP_VERSION})")
+    parser.add_argument("-V", "--version", action="version", version=f"Home Assistant Retro TUI v{APP_VERSION}")
     parser.add_argument("--setup", action="store_true", help="Open connection setup menu on startup")
     parser.add_argument("--inspector", action="store_true", help="Start directly on IBM 3270 Inspector")
     parser.add_argument("--sysmon", action="store_true", help="Start directly on SysMon (System Health)")
@@ -11467,6 +11469,7 @@ def parse_args():
 
 
 if __name__ == "__main__":
+    os.environ.setdefault("PYTHONUTF8", "1")
     args = parse_args()
     if args.config:
         CONFIG_PATH = os.path.expanduser(args.config)
@@ -11491,5 +11494,13 @@ if __name__ == "__main__":
                 cli_lang=args.lang,
             )
         )
-    except SystemExit:
+    except (SystemExit, KeyboardInterrupt):
         pass
+    except Exception as exc:
+        print(f"\nHome Assistant Retro TUI v{APP_VERSION} error: {exc}", file=sys.stderr)
+        if sys.platform == "win32" and getattr(sys, "frozen", False):
+            try:
+                input("\nPress Enter to close...")
+            except EOFError:
+                pass
+        sys.exit(1)

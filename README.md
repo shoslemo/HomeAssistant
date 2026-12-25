@@ -48,14 +48,29 @@ A single-file, retro-inspired terminal interface (TUI) for **Home Assistant** co
 
 ## Installation
 
-### Requirements
-- Python 3.9+
-- `requests` and `websocket-client` (plus `windows-curses` on Windows)
+### Option 1: Standalone Installers & Binaries *(Recommended – No Python Required)*
 
-### macOS & Linux
+Download the latest release directly from [**GitHub Releases**](https://github.com/shoslemo/HomeAssistant/releases/latest) — everything is bundled into a single standalone executable or installer (no Python, `venv`, or `pip` needed):
+
+| Platform | Installer | Standalone / Portable |
+|----------|-----------|-----------------------|
+| **Windows (x64)** | `HA-Retro-TUI-vX.Y.Z-Windows-Setup.exe` *(Start Menu + optional PATH)* | `ha-retro-tui-vX.Y.Z-windows-x64.exe` |
+| **macOS (Apple Silicon M1–M4)** | `HA-Retro-TUI-vX.Y.Z-macOS-arm64.pkg` *(installs `ha-retro-tui` + Applications launcher)* | `ha-retro-tui-vX.Y.Z-macos-arm64.tar.gz` |
+| **macOS (Intel)** | `HA-Retro-TUI-vX.Y.Z-macOS-x64.pkg` | `ha-retro-tui-vX.Y.Z-macos-x64.tar.gz` |
+| **Linux (x64)** | — | `ha-retro-tui-vX.Y.Z-linux-x64.tar.gz` |
+
+> **First-Run Security Note (Unsigned Open-Source Builds):**
+> - **Windows SmartScreen:** Click **More info → Run anyway** on first launch.
+> - **macOS Gatekeeper:** Right-click the `.pkg` → **Open** (or for the portable binary, run `xattr -d com.apple.quarantine ./ha-retro-tui`).
+
+---
+
+### Option 2: Run from Source (Python 3.9+)
+
+#### macOS & Linux
 
 ```bash
-git clone <repo-url> ha-tui
+git clone https://github.com/shoslemo/HomeAssistant.git ha-tui
 cd ha-tui
 python3 -m venv .venv
 source .venv/bin/activate
@@ -65,10 +80,11 @@ pip install requests websocket-client
 
 *(On Ubuntu/Debian, install `python3-venv` and `python3-pip` via `sudo apt install python3 python3-pip python3-venv` if needed.)*
 
-### Windows (PowerShell)
+#### Windows (PowerShell)
 
 ```powershell
-cd C:\Path\To\ha-tui
+git clone https://github.com/shoslemo/HomeAssistant.git ha-tui
+cd ha-tui
 python -m venv .venv
 .venv\Scripts\Activate.ps1
 pip install requests websocket-client windows-curses
@@ -258,6 +274,7 @@ Currently, **XREF (`Shift+R`)** and **Watchman (`Shift+U`)** are intentionally *
 
 ## Screenshots
 
+<<<<<<< HEAD
 <img width="708" height="560" alt="Skjermbilde 2026-12-25 kl  12 46 39" src="https://github.com/user-attachments/assets/bd3671aa-5fb7-4dc7-b8f7-5c4fe44b54dc" />
 <img width="349" height="230" alt="Skjermbilde 2026-12-25 kl  12 46 26" src="https://github.com/user-attachments/assets/ce288a62-2a41-4b98-a9dd-9c0ff7e521df" />
 <img width="243" height="292" alt="Skjermbilde 2026-12-25 kl  12 46 08" src="https://github.com/user-attachments/assets/fcec9156-f3f8-44e9-8283-47939eedfd61" />
@@ -270,3 +287,5 @@ Currently, **XREF (`Shift+R`)** and **Watchman (`Shift+U`)** are intentionally *
 <img width="1701" height="1064" alt="Skjermbilde 2026-12-25 kl  12 42 13" src="https://github.com/user-attachments/assets/45c7527d-eeb1-46ce-93b4-9f5aa574940b" />
 
 
+=======
+>>>>>>> d3f0e10 (Add automated GitHub Actions builds and standalone installers (v3.0.0))
