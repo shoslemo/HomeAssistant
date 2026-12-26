@@ -36,7 +36,7 @@ except ImportError:
 # HOME ASSISTANT PYTHON. 80'S RETRO & IBM 3270 MAINFRAME INTERFACE
 # // SONDRE HOSLEMO \\
 
-APP_VERSION = "3.2.1"
+APP_VERSION = "3.3.0"
 GITHUB_REPO = "shoslemo/HomeAssistant"
 GITHUB_RELEASES_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 GITHUB_RELEASES_URL = f"https://github.com/{GITHUB_REPO}/releases/latest"
@@ -51,6 +51,7 @@ PLACEHOLDER_TOKENS = ("", "DIN TOKEN", "din token")
 CONFIG_PATH = os.path.expanduser(os.environ.get("HA_DOS_CONFIG", "~/.ha_dos_tui.conf"))
 WALLBOARDS_PATH = os.path.expanduser(os.environ.get("HA_DOS_WALLBOARDS", "~/.ha_dos_wallboards.json"))
 MACROS_PATH = os.path.expanduser(os.environ.get("HA_DOS_MACROS", "~/.ha_dos_macros.json"))
+REMOTES_PATH = os.path.expanduser(os.environ.get("HA_DOS_REMOTES", "~/.ha_dos_remotes.json"))
 EXPORT_DIR = os.path.expanduser("~/ha_exports")
 
 HA_URL = DEFAULT_HA_URL
@@ -231,7 +232,7 @@ WALLBOARD_GRID_PRESETS = ("2x1", "2x2", "3x2", "3x3", "4x2", "4x3", "4x4", "5x4"
 WALLBOARD_TILE_MODES = ("single", "sparkline", "multi", "aggregate", "todo", "calendar", "macro")
 WALLBOARD_AGG_OPS = ("sum", "avg", "min", "max")
 WALLBOARD_ITEM_STYLES = ("compact", "banner", "big", "chart", "sparkline", "bar", "badge")
-WALLBOARD_TILE_ACTIONS = ("auto", "popup", "toggle", "entity", "entity_toggle", "toggle_all", "macro", "inspector", "none")
+WALLBOARD_TILE_ACTIONS = ("auto", "popup", "toggle", "remote", "entity", "entity_toggle", "toggle_all", "macro", "inspector", "none")
 WALLBOARD_THRESH_KEYS = (
     "thresh_mode",
     "thresh_warn", "thresh_alert", "thresh_low_green", "thresh_green_min",
@@ -304,7 +305,7 @@ BIG_DIGITS = {
 
 TSO_COMMANDS = [
     "on", "off", "toggle", "scene", "activate", "run", "trigger", "press",
-    "timer", "media", "lock", "unlock",
+    "timer", "media", "remote", "lock", "unlock",
     "dim", "temp", "vol", "pos",
     "set", "rawset", "call", "ctrl", "go", "find", "state", "history",
     "refs", "audit", "diff", "activity", "traces", "registry", "macro",
@@ -375,6 +376,9 @@ update_state = {
 # Lokal Read-Only-tilstand (gjelder kun i Retro-UI-py, endrer ingenting i HA)
 read_only_active = False
 read_only_last_activity = time.time()
+
+# Lagrede mediefjernkontroll-oppsett (~/.ha_dos_remotes.json)
+remotes_data = {}
 
 # To-Do cache: entity_id -> (timestamp, list_of_items, error_msg)
 todo_cache = {}
@@ -813,10 +817,52 @@ def configure_pin_dialog(stdscr):
     return L("New PIN saved (encrypted hash).", "Ny PIN-kode lagret (kryptert hash).")
 
 
+_sync_mtimes = {"config": 0.0, "wallboards": 0.0, "macros": 0.0, "remotes": 0.0}
+_last_sync_poll = 0.0
+SYNC_POLL_INTERVAL_SEC = 2.0
+
+
+def _get_file_mtime(path):
+    try:
+        return os.path.getmtime(path)
+    except OSError:
+        return 0.0
+
+
+def _atomic_write_text(path, content, chmod_mode=None):
+    """Skriver fil atomisk via tempfil + os.replace() slik at samtidige SSH-sesjoner aldri korrumperer filer."""
+    parent = os.path.dirname(path)
+    if parent and not os.path.exists(parent):
+        os.makedirs(parent, exist_ok=True)
+    tmp_path = f"{path}.tmp.{os.getpid()}.{threading.get_ident()}"
+    try:
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            f.write(content)
+            f.flush()
+            try:
+                os.fsync(f.fileno())
+            except OSError:
+                pass
+        if chmod_mode is not None:
+            try:
+                os.chmod(tmp_path, chmod_mode)
+            except OSError:
+                pass
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+        except OSError:
+            pass
+        raise
+
+
 def load_config():
     global config_had_language
     config_had_language = False
     if not os.path.exists(CONFIG_PATH):
+        _sync_mtimes["config"] = 0.0
         sync_runtime_credentials()
         return False
     try:
@@ -935,6 +981,7 @@ def load_config():
         elif config["ha_url"] or config["token"]:
             loaded_profiles[active] = {"url": config["ha_url"], "token": config["token"]}
         sync_runtime_credentials()
+        _sync_mtimes["config"] = _get_file_mtime(CONFIG_PATH)
         return True
     except Exception as e:
         add_log_entry("ERR", f"Kunne ikke lese konfigfil: {e}", level="error")
@@ -945,60 +992,119 @@ def load_config():
 def save_config():
     sync_runtime_credentials()
     try:
-        parent = os.path.dirname(CONFIG_PATH)
-        if parent and not os.path.exists(parent):
-            os.makedirs(parent, exist_ok=True)
-        with open(CONFIG_PATH, "w", encoding="utf-8") as f:
-            f.write("# Home Assistant Retro DOS & IBM 3270 TUI - Configuration\n")
-            f.write(f"language={get_lang()}\n")
-            f.write(f"active_profile={config['active_profile']}\n")
-            f.write(f"ha_url={config['ha_url']}\n")
-            f.write(f"token={config['token']}\n")
-            for pname, pdata in config.get("profiles", {}).items():
-                clean_p = sanitize_profile_name(pname)
-                if not clean_p:
-                    continue
-                f.write(f"profile.{clean_p}.url={normalize_url(pdata.get('url', ''))}\n")
-                f.write(f"profile.{clean_p}.token={(pdata.get('token') or '').strip()}\n")
-            f.write(f"title={config['title']}\n")
-            f.write(f"theme={config['theme']}\n")
-            f.write("favorites=" + ",".join(config["favorites"]) + "\n")
-            f.write("watchlist=" + ",".join(config["watchlist"][:4]) + "\n")
-            f.write(f"log_mode={config['log_mode']}\n")
-            f.write(f"state_color_entities={config['state_color_entities']}\n")
-            f.write(f"state_color_details={config['state_color_details']}\n")
-            f.write(f"last_view_mode={config['last_view_mode']}\n")
-            f.write(f"border_style={config['border_style']}\n")
-            f.write(f"header_style={config['header_style']}\n")
-            f.write(f"show_live_log={'true' if config['show_live_log'] else 'false'}\n")
-            f.write(f"live_log_lines={config['live_log_lines']}\n")
-            f.write(f"entity_display={config['entity_display']}\n")
-            f.write(f"entity_sort={config['entity_sort']}\n")
-            f.write(f"hide_empty_domains={'true' if config['hide_empty_domains'] else 'false'}\n")
-            f.write(f"all_domains={'true' if config['all_domains'] else 'false'}\n")
-            f.write(f"footer_style={config['footer_style']}\n")
-            f.write(f"start_page={config['start_page']}\n")
-            f.write(f"last_page={config['last_page']}\n")
-            f.write(f"watch_beep={'true' if config['watch_beep'] else 'false'}\n")
-            f.write(f"boot_screen={'true' if config['boot_screen'] else 'false'}\n")
-            f.write(f"start_read_only={'true' if config['start_read_only'] else 'false'}\n")
-            f.write(f"read_only_pin_hash={config['read_only_pin_hash']}\n")
-            f.write(f"auto_lock_minutes={config['auto_lock_minutes']}\n")
-            f.write(f"status_bg_opacity={config['status_bg_opacity']}\n")
-            f.write(f"ha_config_path={config.get('ha_config_path', '')}\n")
-            f.write(f"check_updates={'true' if config.get('check_updates', True) else 'false'}\n")
-            f.write(f"ignored_update_version={config.get('ignored_update_version', '')}\n")
-            f.write(f"last_update_check={int(config.get('last_update_check', 0) or 0)}\n")
-            f.write(f"cached_latest_version={config.get('cached_latest_version', '')}\n")
-            f.write(f"cached_latest_url={config.get('cached_latest_url', '')}\n")
-        try:
-            os.chmod(CONFIG_PATH, 0o600)
-        except OSError:
-            pass
+        lines = [
+            "# Home Assistant Retro DOS & IBM 3270 TUI - Configuration",
+            f"language={get_lang()}",
+            f"active_profile={config['active_profile']}",
+            f"ha_url={config['ha_url']}",
+            f"token={config['token']}",
+        ]
+        for pname, pdata in config.get("profiles", {}).items():
+            clean_p = sanitize_profile_name(pname)
+            if not clean_p:
+                continue
+            lines.append(f"profile.{clean_p}.url={normalize_url(pdata.get('url', ''))}")
+            lines.append(f"profile.{clean_p}.token={(pdata.get('token') or '').strip()}")
+        lines.extend([
+            f"title={config['title']}",
+            f"theme={config['theme']}",
+            "favorites=" + ",".join(config["favorites"]),
+            "watchlist=" + ",".join(config["watchlist"][:4]),
+            f"log_mode={config['log_mode']}",
+            f"state_color_entities={config['state_color_entities']}",
+            f"state_color_details={config['state_color_details']}",
+            f"last_view_mode={config['last_view_mode']}",
+            f"border_style={config['border_style']}",
+            f"header_style={config['header_style']}",
+            f"show_live_log={'true' if config['show_live_log'] else 'false'}",
+            f"live_log_lines={config['live_log_lines']}",
+            f"entity_display={config['entity_display']}",
+            f"entity_sort={config['entity_sort']}",
+            f"hide_empty_domains={'true' if config['hide_empty_domains'] else 'false'}",
+            f"all_domains={'true' if config['all_domains'] else 'false'}",
+            f"footer_style={config['footer_style']}",
+            f"start_page={config['start_page']}",
+            f"last_page={config['last_page']}",
+            f"watch_beep={'true' if config['watch_beep'] else 'false'}",
+            f"boot_screen={'true' if config['boot_screen'] else 'false'}",
+            f"start_read_only={'true' if config['start_read_only'] else 'false'}",
+            f"read_only_pin_hash={config['read_only_pin_hash']}",
+            f"auto_lock_minutes={config['auto_lock_minutes']}",
+            f"status_bg_opacity={config['status_bg_opacity']}",
+            f"ha_config_path={config.get('ha_config_path', '')}",
+            f"check_updates={'true' if config.get('check_updates', True) else 'false'}",
+            f"ignored_update_version={config.get('ignored_update_version', '')}",
+            f"last_update_check={int(config.get('last_update_check', 0) or 0)}",
+            f"cached_latest_version={config.get('cached_latest_version', '')}",
+            f"cached_latest_url={config.get('cached_latest_url', '')}",
+        ])
+        _atomic_write_text(CONFIG_PATH, "\n".join(lines) + "\n", chmod_mode=0o600)
+        _sync_mtimes["config"] = _get_file_mtime(CONFIG_PATH)
         return True
     except Exception as e:
         add_log_entry("ERR", f"Kunne ikke lagre konfigfil: {e}", level="error")
         return False
+
+
+def sync_external_file_changes(stdscr=None, state=None, force=False):
+    """Oppdager og laster live inn endringer lagret av andre samtidige SSH-sesjoner (conf/wallboards/macros/remotes),
+    uten å overstyre denne sesjonens aktive side eller valgte Wallboard."""
+    global _last_sync_poll, _FORCE_FULL_REPAINT
+    now = time.time()
+    if (not force) and (now - _last_sync_poll) < SYNC_POLL_INTERVAL_SEC:
+        return []
+    _last_sync_poll = now
+    reloaded = []
+
+    # 1) Hovedkonfig (~/.ha_dos_tui.conf)
+    mt_cfg = _get_file_mtime(CONFIG_PATH)
+    if mt_cfg > 0 and mt_cfg > _sync_mtimes["config"]:
+        old_theme = config.get("theme")
+        old_last_page = config.get("last_page")
+        old_last_vm = config.get("last_view_mode")
+        if load_config():
+            # Ikke spark denne sesjonen over til en annen side/visningsmodus
+            if state is not None:
+                config["last_page"] = old_last_page
+                config["last_view_mode"] = old_last_vm
+            if stdscr is not None and config.get("theme") != old_theme:
+                apply_theme(stdscr, config["theme"], force=True)
+            _FORCE_FULL_REPAINT = True
+            reloaded.append("config")
+
+    # 2) Wallboards (~/.ha_dos_wallboards.json) – behold DENNE sesjonens aktive board-navn!
+    mt_wb = _get_file_mtime(WALLBOARDS_PATH)
+    if mt_wb > 0 and mt_wb > _sync_mtimes["wallboards"]:
+        prev_boards = wallboards_data.get("boards") or []
+        prev_idx = int(wallboards_data.get("active_board", 0) or 0)
+        prev_name = prev_boards[prev_idx].get("name") if (0 <= prev_idx < len(prev_boards)) else None
+        if load_wallboards():
+            new_boards = wallboards_data.get("boards") or []
+            if prev_name and new_boards:
+                for ni, nb in enumerate(new_boards):
+                    if nb.get("name") == prev_name:
+                        wallboards_data["active_board"] = ni
+                        break
+                else:
+                    wallboards_data["active_board"] = max(0, min(prev_idx, len(new_boards) - 1))
+            _FORCE_FULL_REPAINT = True
+            reloaded.append("wallboards")
+
+    # 3) TSO-makroer (~/.ha_dos_macros.json)
+    mt_mc = _get_file_mtime(MACROS_PATH)
+    if mt_mc > 0 and mt_mc > _sync_mtimes["macros"]:
+        if load_macros():
+            reloaded.append("macros")
+
+    # 4) Mediefjernkontroller (~/.ha_dos_remotes.json)
+    mt_rm = _get_file_mtime(REMOTES_PATH)
+    if mt_rm > 0 and mt_rm > _sync_mtimes["remotes"]:
+        if load_remotes():
+            reloaded.append("remotes")
+
+    if reloaded:
+        add_log_entry("SYS", L(f"[SYNC] Live-reloaded: {', '.join(reloaded)}", f"[SYNC] Live-oppdatert: {', '.join(reloaded)}"))
+    return reloaded
 
 
 # =========================
@@ -2001,7 +2107,7 @@ def get_live_state_badge(entity, compact=True):
             if ti["state"] == "active" and ti["text"]:
                 return ti["compact"] if compact else ti["text"]
             if ti["state"] == "paused" and ti["text"]:
-                return f"⏸ {ti['compact'] if compact else ti['text']}"
+                return f"|| {ti['compact'] if compact else ti['text']}"
             return ti["state"]
     ts = get_timestamp_relative_info(entity)
     if ts:
@@ -2194,7 +2300,7 @@ def draw_watch_bar(stdscr, row):
             elif eid.startswith("media_player."):
                 mi = get_media_player_live_info(e)
                 if mi and mi["summary"] and mi["state"] in ("playing", "paused", "buffering"):
-                    ico = "▶" if mi["state"] == "playing" else "⏸"
+                    ico = "▶" if mi["state"] == "playing" else "||"
                     chunk = f" {short}:{ico}{mi['summary'][:18]} "
                 else:
                     chunk = f" {short}={e.get('state', '?')} "
@@ -4321,11 +4427,15 @@ def get_inspector_fields(entity):
 
     elif domain == "media_player":
         fields.append({
+            "kind": "media_remote", "label": L("Media Remote Control", "Mediefjernkontroll"),
+            "btn": L("OPEN REMOTE", "ÅPNE FJERNKONTROLL"),
+        })
+        fields.append({
             "kind": "toggle", "label": L("Playback (Play)", "Avspilling (Play)"), "value": state == "playing",
             "state_text": state, "domain": "media_player", "key": "media_toggle",
         })
-        fields.append({"kind": "button", "label": L("Previous track", "Forrige spor"), "btn": L("⏮ PREV", "⏮ FORRIGE"), "domain": "media_player", "service": "media_previous_track"})
-        fields.append({"kind": "button", "label": L("Next track", "Neste spor"), "btn": L("⏭ NEXT", "⏭ NESTE"), "domain": "media_player", "service": "media_next_track"})
+        fields.append({"kind": "button", "label": L("Previous track", "Forrige spor"), "btn": L("<< PREV", "<< FORRIGE"), "domain": "media_player", "service": "media_previous_track"})
+        fields.append({"kind": "button", "label": L("Next track", "Neste spor"), "btn": L(">> NEXT", ">> NESTE"), "domain": "media_player", "service": "media_next_track"})
         if "volume_level" in attrs:
             vol = attrs.get("volume_level")
             fields.append({
@@ -4345,6 +4455,16 @@ def get_inspector_fields(entity):
                 "options": list(attrs.get("source_list", [])), "domain": "media_player", "key": "source",
             })
         fields.append({"kind": "button", "label": L("Stop playback", "Stopp avspilling"), "btn": L("STOP", "STOPP"), "domain": "media_player", "service": "media_stop"})
+
+    elif domain == "remote":
+        fields.append({
+            "kind": "media_remote", "label": L("Media Remote Control", "Mediefjernkontroll"),
+            "btn": L("OPEN REMOTE", "ÅPNE FJERNKONTROLL"),
+        })
+        fields.append({
+            "kind": "toggle", "label": f"{L('Power', 'Strøm')} (remote)", "value": state == "on",
+            "state_text": state, "domain": "remote", "key": "toggle",
+        })
 
     elif domain in ("input_number", "number"):
         fields.append({
@@ -4380,6 +4500,11 @@ def get_inspector_fields(entity):
 def execute_inspector_field(stdscr, entity, field, step_dir=0):
     eid = entity["entity_id"]
     kind = field["kind"]
+
+    if kind == "media_remote":
+        msg = media_remote_popup(stdscr, eid)
+        ha_get_single_state(eid)
+        return msg or L("Closed Media Remote.", "Lukket Mediefjernkontroll.")
 
     if kind == "toggle":
         if field.get("key") == "media_mute":
@@ -4834,9 +4959,9 @@ def draw_inspector_page(stdscr, state, favorites_list, watch_h=0):
         extra_meta = ""
         if ti_h and ti_h["text"]:
             tbar = f" {format_retro_bar(ti_h['frac'], 8)}" if ti_h["frac"] is not None else ""
-            extra_meta = f"   ⏱ {ti_h['text']}{tbar}"
+            extra_meta = f"   [T] {ti_h['text']}{tbar}"
         elif ts_h:
-            extra_meta = f"   ⏱ {ts_h['rel_text']}"
+            extra_meta = f"   [T] {ts_h['rel_text']}"
         meta2 = f"{extra_meta}   {L('CHANGED', 'ENDRET')}: {changed}"
         safe_addstr(stdscr, body_top + 2, right_x + 2 + len(st_prefix) + len(st_badge), meta2[: max(0, inner_rw - len(st_prefix) - len(st_badge))], curses.color_pair(1))
 
@@ -4847,7 +4972,7 @@ def draw_inspector_page(stdscr, state, favorites_list, watch_h=0):
             if mi_h["pos_text"]:
                 mbar = f"{format_retro_bar(mi_h['frac'], 10)} " if mi_h["frac"] is not None else ""
                 pos_part = f"   {mbar}{mi_h['pos_text']}"
-            np_ico = "▶" if mi_h["state"] == "playing" else ("⏸" if mi_h["state"] == "paused" else "♪")
+            np_ico = "▶" if mi_h["state"] == "playing" else ("||" if mi_h["state"] == "paused" else "*")
             max_np_w = max(8, inner_rw - len(pos_part) - 3)
             np_line = f"{np_ico} {np_txt[:max_np_w]}{pos_part}"
             safe_addstr(stdscr, body_top + 3, right_x + 2, np_line[:inner_rw], curses.color_pair(5) | curses.A_BOLD)
@@ -5365,6 +5490,7 @@ def load_wallboards():
     global wallboards_data
     if not os.path.exists(WALLBOARDS_PATH):
         wallboards_data = {"active_board": 0, "boards": []}
+        _sync_mtimes["wallboards"] = 0.0
         return False
     try:
         with open(WALLBOARDS_PATH, "r", encoding="utf-8") as f:
@@ -5374,6 +5500,7 @@ def load_wallboards():
                 "active_board": int(raw.get("active_board", 0) or 0),
                 "boards": raw["boards"],
             }
+            _sync_mtimes["wallboards"] = _get_file_mtime(WALLBOARDS_PATH)
             return True
     except Exception as e:
         add_log_entry("ERR", f"Kunne ikke lese wallboards-fil: {e}", level="error")
@@ -5383,11 +5510,8 @@ def load_wallboards():
 
 def save_wallboards():
     try:
-        parent = os.path.dirname(WALLBOARDS_PATH)
-        if parent and not os.path.exists(parent):
-            os.makedirs(parent, exist_ok=True)
-        with open(WALLBOARDS_PATH, "w", encoding="utf-8") as f:
-            json.dump(wallboards_data, f, indent=2, ensure_ascii=False)
+        _atomic_write_text(WALLBOARDS_PATH, json.dumps(wallboards_data, indent=2, ensure_ascii=False))
+        _sync_mtimes["wallboards"] = _get_file_mtime(WALLBOARDS_PATH)
         return True
     except Exception as e:
         add_log_entry("ERR", f"Kunne ikke lagre wallboards-fil: {e}", level="error")
@@ -5598,6 +5722,7 @@ def get_tile_action_label(action, tile=None):
         "auto": L("Auto (follow board/entity)", "Auto (følg board/entitet)"),
         "popup": L("Open Control Popup", "Åpne kontroll-popup"),
         "toggle": L("Direct Toggle (on/off)", "Direkte toggle (på/av)"),
+        "remote": L("Open Media Remote Control", "Åpne Mediefjernkontroll"),
         "entity": L("Control target entity (popup)", "Styr annen entitet (popup)"),
         "entity_toggle": L("Toggle target entity directly", "Veksle annen entitet direkte"),
         "toggle_all": L("Toggle all controllable in tile", "Toggle alle styrbare i ruten"),
@@ -6202,9 +6327,9 @@ def wallboard_edit_tile_dialog(stdscr, board, tile_idx):
             wallboard_edit_multi_items_dialog(stdscr, tile, tile_idx, board=board)
         elif act == "action":
             if cur_mode == "multi":
-                avail_acts = ("auto", "popup", "entity", "entity_toggle", "toggle_all", "macro", "inspector", "none")
+                avail_acts = ("auto", "popup", "remote", "entity", "entity_toggle", "toggle_all", "macro", "inspector", "none")
             else:
-                avail_acts = ("auto", "popup", "toggle", "entity", "entity_toggle", "macro", "inspector", "none")
+                avail_acts = ("auto", "popup", "toggle", "remote", "entity", "entity_toggle", "macro", "inspector", "none")
             if lr_dir != 0:
                 ai = avail_acts.index(cur_action) if cur_action in avail_acts else 0
                 new_act = avail_acts[(ai + lr_dir) % len(avail_acts)]
@@ -6854,8 +6979,8 @@ def build_crt_touch_rows(entity, has_tile_edit=False):
     elif dom == "timer":
         rows.append([
             ("srv", L("▶ START", "▶ START"), ("timer", "start", {"entity_id": eid})),
-            ("srv", L("⏸ PAUSE", "⏸ PAUSE"), ("timer", "pause", {"entity_id": eid})),
-            ("srv", L("⏹ CANCEL", "⏹ AVBRYT"), ("timer", "cancel", {"entity_id": eid})),
+            ("srv", L("|| PAUSE", "|| PAUSE"), ("timer", "pause", {"entity_id": eid})),
+            ("srv", L("■ CANCEL", "■ AVBRYT"), ("timer", "cancel", {"entity_id": eid})),
             ("srv", L("✓ FINISH", "✓ FULLFØR"), ("timer", "finish", {"entity_id": eid})),
         ])
         rows.append([
@@ -6871,11 +6996,11 @@ def build_crt_touch_rows(entity, has_tile_edit=False):
         ])
     elif dom == "media_player":
         rows.append([
-            ("srv", "◀◀", ("media_player", "media_previous_track", {"entity_id": eid})),
+            ("srv", "<<", ("media_player", "media_previous_track", {"entity_id": eid})),
             ("srv", L("▶ PLAY", "▶ SPILL"), ("media_player", "media_play", {"entity_id": eid})),
-            ("srv", L("⏸ PAUSE", "⏸ PAUSE"), ("media_player", "media_pause", {"entity_id": eid})),
-            ("srv", "⏹", ("media_player", "media_stop", {"entity_id": eid})),
-            ("srv", "▶▶", ("media_player", "media_next_track", {"entity_id": eid})),
+            ("srv", L("|| PAUSE", "|| PAUSE"), ("media_player", "media_pause", {"entity_id": eid})),
+            ("srv", "■", ("media_player", "media_stop", {"entity_id": eid})),
+            ("srv", ">>", ("media_player", "media_next_track", {"entity_id": eid})),
         ])
         is_m = bool(attrs.get("is_volume_muted", False))
         vol_row = [
@@ -6885,12 +7010,21 @@ def build_crt_touch_rows(entity, has_tile_edit=False):
             ("vol_input", L("Set Vol...", "Sett vol..."), None),
         ]
         rows.append(vol_row)
-        ext_m = []
+        ext_m = [("media_remote", L("Remote...", "Fjernkontroll..."), None)]
         if attrs.get("source_list"):
             ext_m.append(("media_source", L("Source...", "Kilde..."), None))
         ext_m.append(("srv", L("PWR ON", "STRØM PÅ"), ("media_player", "turn_on", {"entity_id": eid})))
         ext_m.append(("srv", L("PWR OFF", "STRØM AV"), ("media_player", "turn_off", {"entity_id": eid})))
         rows.append(ext_m)
+    elif dom == "remote":
+        rows.append([
+            ("media_remote", L("OPEN REMOTE CONTROL", "ÅPNE FJERNKONTROLL"), None),
+        ])
+        rows.append([
+            ("srv", L("PWR ON", "STRØM PÅ"), ("remote", "turn_on", {"entity_id": eid})),
+            ("srv", L("PWR OFF", "STRØM AV"), ("remote", "turn_off", {"entity_id": eid})),
+            ("srv", L("TOGGLE", "VEKSLE"), ("remote", "toggle", {"entity_id": eid})),
+        ])
     elif dom == "scene":
         rows.append([
             ("srv", L("▶ ACTIVATE SCENE", "▶ AKTIVER SCENE"), ("scene", "turn_on", {"entity_id": eid})),
@@ -6900,7 +7034,7 @@ def build_crt_touch_rows(entity, has_tile_edit=False):
     elif dom == "script":
         rows.append([
             ("srv", L("▶ RUN SCRIPT", "▶ KJØR SCRIPT"), ("script", "turn_on", {"entity_id": eid})),
-            ("srv", L("⏹ STOP", "⏹ STOPP"), ("script", "turn_off", {"entity_id": eid})),
+            ("srv", L("■ STOP", "■ STOPP"), ("script", "turn_off", {"entity_id": eid})),
         ])
     elif dom == "automation":
         rows.append([
@@ -6939,9 +7073,9 @@ def build_crt_touch_rows(entity, has_tile_edit=False):
     elif dom == "vacuum":
         rows.append([
             ("srv", L("▶ START", "▶ START"), ("vacuum", "start", {"entity_id": eid})),
-            ("srv", L("⏸ PAUSE", "⏸ PAUSE"), ("vacuum", "pause", {"entity_id": eid})),
-            ("srv", L("⌂ DOCK", "⌂ DOKK"), ("vacuum", "return_to_base", {"entity_id": eid})),
-            ("srv", L("◎ LOCATE", "◎ FINN"), ("vacuum", "locate", {"entity_id": eid})),
+            ("srv", L("|| PAUSE", "|| PAUSE"), ("vacuum", "pause", {"entity_id": eid})),
+            ("srv", L("DOCK", "DOKK"), ("vacuum", "return_to_base", {"entity_id": eid})),
+            ("srv", L("LOCATE", "FINN"), ("vacuum", "locate", {"entity_id": eid})),
         ])
 
     # Bunnrad med verktøy-knapper
@@ -7125,6 +7259,11 @@ def execute_crt_touch_button(stdscr, entity, btn_id, payload):
                 return "err", L("Invalid volume", "Ugyldig volum")
         return "ok", ""
 
+    if btn_id == "media_remote":
+        msg = media_remote_popup(stdscr, eid)
+        ha_get_single_state(eid)
+        return "ok", msg or ""
+
     if btn_id == "media_source":
         srcs = attrs.get("source_list") or []
         ch = pick_setting_option(stdscr, L("Select Source", "Velg kilde"), [(s, str(s)) for s in srcs], attrs.get("source"))
@@ -7180,6 +7319,1009 @@ def execute_crt_touch_button(stdscr, entity, btn_id, payload):
     return "ok", ""
 
 
+# =========================
+# RETRO MEDIEFJERNKONTROLL (~/.ha_dos_remotes.json)
+# =========================
+REMOTE_PROFILE_ORDER = ("apple_tv", "android_tv", "webostv", "samsung", "bravia", "roku", "generic", "media_only")
+
+REMOTE_PROFILES = {
+    "apple_tv": {
+        "name": "Apple TV",
+        "commands": {
+            "up": "up", "down": "down", "left": "left", "right": "right", "ok": "select",
+            "back": "menu", "home": "top_menu", "tv": "home", "menu": "menu",
+            "play_pause": "play_pause", "prev": "previous", "next": "next",
+            "vol_up": "volume_up", "vol_down": "volume_down",
+            "ch_up": "next", "ch_down": "previous",
+            "power_on": "wakeup", "power_off": "suspend",
+        },
+    },
+    "android_tv": {
+        "name": "Android TV / Google TV / Shield",
+        "commands": {
+            "up": "DPAD_UP", "down": "DPAD_DOWN", "left": "DPAD_LEFT", "right": "DPAD_RIGHT", "ok": "DPAD_CENTER",
+            "back": "BACK", "home": "HOME", "tv": "MENU", "menu": "MENU",
+            "play_pause": "MEDIA_PLAY_PAUSE", "prev": "MEDIA_PREVIOUS", "next": "MEDIA_NEXT",
+            "vol_up": "VOLUME_UP", "vol_down": "VOLUME_DOWN", "mute": "MUTE",
+            "ch_up": "CHANNEL_UP", "ch_down": "CHANNEL_DOWN",
+            "power_on": "POWER", "power_off": "POWER",
+            "0": "0", "1": "1", "2": "2", "3": "3", "4": "4", "5": "5", "6": "6", "7": "7", "8": "8", "9": "9",
+        },
+    },
+    "webostv": {
+        "name": "LG webOS TV",
+        "use_webostv_service": True,
+        "commands": {
+            "up": "UP", "down": "DOWN", "left": "LEFT", "right": "RIGHT", "ok": "ENTER",
+            "back": "BACK", "home": "HOME", "tv": "MENU", "menu": "MENU",
+            "play_pause": "PLAY", "prev": "REWIND", "next": "FASTFORWARD",
+            "vol_up": "VOLUMEUP", "vol_down": "VOLUMEDOWN", "mute": "MUTE",
+            "ch_up": "CHANNELUP", "ch_down": "CHANNELDOWN",
+            "0": "0", "1": "1", "2": "2", "3": "3", "4": "4", "5": "5", "6": "6", "7": "7", "8": "8", "9": "9",
+        },
+    },
+    "samsung": {
+        "name": "Samsung TV",
+        "commands": {
+            "up": "KEY_UP", "down": "KEY_DOWN", "left": "KEY_LEFT", "right": "KEY_RIGHT", "ok": "KEY_ENTER",
+            "back": "KEY_RETURN", "home": "KEY_HOME", "tv": "KEY_MENU", "menu": "KEY_MENU",
+            "play_pause": "KEY_PLAY", "prev": "KEY_REWIND", "next": "KEY_FF",
+            "vol_up": "KEY_VOLUP", "vol_down": "KEY_VOLDOWN", "mute": "KEY_MUTE",
+            "ch_up": "KEY_CHUP", "ch_down": "KEY_CHDOWN",
+            "power_on": "KEY_POWER", "power_off": "KEY_POWER",
+            "0": "KEY_0", "1": "KEY_1", "2": "KEY_2", "3": "KEY_3", "4": "KEY_4",
+            "5": "KEY_5", "6": "KEY_6", "7": "KEY_7", "8": "KEY_8", "9": "KEY_9",
+        },
+    },
+    "bravia": {
+        "name": "Sony Bravia TV",
+        "commands": {
+            "up": "Up", "down": "Down", "left": "Left", "right": "Right", "ok": "Confirm",
+            "back": "Return", "home": "Home", "tv": "Options", "menu": "Options",
+            "play_pause": "Play", "prev": "Prev", "next": "Next",
+            "vol_up": "VolumeUp", "vol_down": "VolumeDown", "mute": "Mute",
+            "ch_up": "ChannelUp", "ch_down": "ChannelDown",
+            "power_on": "WakeUp", "power_off": "Sleep",
+            "0": "Num0", "1": "Num1", "2": "Num2", "3": "Num3", "4": "Num4",
+            "5": "Num5", "6": "Num6", "7": "Num7", "8": "Num8", "9": "Num9",
+        },
+    },
+    "roku": {
+        "name": "Roku",
+        "commands": {
+            "up": "up", "down": "down", "left": "left", "right": "right", "ok": "select",
+            "back": "back", "home": "home", "tv": "info", "menu": "info",
+            "play_pause": "play", "prev": "reverse", "next": "forward",
+            "vol_up": "volume_up", "vol_down": "volume_down", "mute": "volume_mute",
+            "ch_up": "channel_up", "ch_down": "channel_down",
+            "power_on": "power", "power_off": "power",
+        },
+    },
+    "generic": {
+        "name": "Generic Remote (remote.send_command)",
+        "commands": {
+            "up": "up", "down": "down", "left": "left", "right": "right", "ok": "select",
+            "back": "back", "home": "home", "tv": "menu", "menu": "menu",
+            "play_pause": "play_pause", "prev": "previous", "next": "next",
+            "vol_up": "volume_up", "vol_down": "volume_down", "mute": "mute",
+            "ch_up": "channel_up", "ch_down": "channel_down",
+            "power_on": "power", "power_off": "power",
+            "0": "0", "1": "1", "2": "2", "3": "3", "4": "4", "5": "5", "6": "6", "7": "7", "8": "8", "9": "9",
+        },
+    },
+    "media_only": {
+        "name": "Media Player Only (no D-Pad remote)",
+        "commands": {},
+    },
+}
+
+REMOTE_OVERRIDABLE_ACTIONS = (
+    ("up", "▲ UP"), ("down", "▼ DOWN"), ("left", "◀ LEFT"), ("right", "▶ RIGHT"),
+    ("ok", "OK / SELECT"), ("back", "<- BACK / MENU"), ("home", "HOME"),
+    ("tv", "TV / TOP MENU"), ("play_pause", "PLAY / PAUSE"),
+    ("prev", "◀◀ PREV"), ("next", "▶▶ NEXT"),
+    ("vol_up", "VOL +"), ("vol_down", "VOL -"), ("mute", "MUTE"),
+    ("ch_up", "CH +"), ("ch_down", "CH -"),
+    ("power_on", "PWR ON / WAKE"), ("power_off", "PWR OFF / SLEEP"),
+)
+
+TSO_REMOTE_ACTIONS = (
+    ("up", "D-Pad Up"), ("down", "D-Pad Down"), ("left", "D-Pad Left"), ("right", "D-Pad Right"),
+    ("ok", "OK / Select"), ("back", "Back / Menu"), ("home", "Home Screen"), ("tv", "TV / Control Center"),
+    ("play", "Play / Pause"), ("pause", "Pause"), ("stop", "Stop"),
+    ("prev", "Previous"), ("next", "Next"),
+    ("vol_up", "Volume Up"), ("vol_down", "Volume Down"), ("mute", "Mute Toggle"),
+    ("ch_up", "Channel Up"), ("ch_down", "Channel Down"),
+    ("power", "Power Toggle"), ("power_on", "Power On / Wake"), ("power_off", "Power Off / Sleep"),
+)
+
+
+def load_remotes():
+    global remotes_data
+    if not os.path.exists(REMOTES_PATH):
+        remotes_data = {}
+        _sync_mtimes["remotes"] = 0.0
+        return False
+    try:
+        with open(REMOTES_PATH, "r", encoding="utf-8") as f:
+            raw = json.load(f)
+        if isinstance(raw, dict):
+            remotes_data = raw
+            _sync_mtimes["remotes"] = _get_file_mtime(REMOTES_PATH)
+            return True
+    except Exception as e:
+        add_log_entry("ERR", f"Kunne ikke lese remotes-fil: {e}", level="error")
+    remotes_data = {}
+    return False
+
+
+def save_remotes():
+    try:
+        _atomic_write_text(REMOTES_PATH, json.dumps(remotes_data, indent=2, ensure_ascii=False))
+        _sync_mtimes["remotes"] = _get_file_mtime(REMOTES_PATH)
+        return True
+    except Exception as e:
+        add_log_entry("ERR", f"Kunne ikke lagre remotes-fil: {e}", level="error")
+        return False
+
+
+def get_remote_profile_label(profile_key):
+    p = REMOTE_PROFILES.get(profile_key)
+    if not p:
+        return str(profile_key)
+    if profile_key == "generic":
+        return L("Generic Remote (remote.send_command)", "Generisk Remote (remote.send_command)")
+    if profile_key == "media_only":
+        return L("Media Player Only (no D-Pad remote)", "Kun mediespiller (uten D-Pad remote)")
+    return p["name"]
+
+
+def auto_detect_remote_config(entity_id):
+    """Auto-oppdager kobling mellom media_player.* og remote.* + best matchende merkeprofil."""
+    eid = str(entity_id or "").strip()
+    dom, obj = eid.split(".", 1) if "." in eid else ("", eid)
+    media_eid = eid if dom == "media_player" else ""
+    remote_eid = eid if dom == "remote" else ""
+
+    with entities_lock:
+        ent = entity_by_id.get(eid)
+        all_ents = dict(entity_by_id)
+        area_map = dict(entity_area_map)
+
+    if dom == "media_player" and not remote_eid:
+        cand = f"remote.{obj}"
+        if cand in all_ents:
+            remote_eid = cand
+        else:
+            # Prøv å finne remote i samme område med liknende navn
+            m_area = area_map.get(eid)
+            m_fn = str((ent or {}).get("attributes", {}).get("friendly_name", obj)).lower()
+            for reid, rent in all_ents.items():
+                if not reid.startswith("remote."):
+                    continue
+                r_obj = reid.split(".", 1)[1]
+                r_fn = str(rent.get("attributes", {}).get("friendly_name", r_obj)).lower()
+                if r_obj == obj or (obj in r_obj) or (r_obj in obj) or (m_fn and m_fn == r_fn):
+                    remote_eid = reid
+                    break
+                if m_area and area_map.get(reid) == m_area and ("tv" in r_obj or "apple" in r_obj or "media" in r_obj):
+                    remote_eid = reid
+
+    elif dom == "remote" and not media_eid:
+        cand = f"media_player.{obj}"
+        if cand in all_ents:
+            media_eid = cand
+        else:
+            r_fn = str((ent or {}).get("attributes", {}).get("friendly_name", obj)).lower()
+            for meid, ment in all_ents.items():
+                if not meid.startswith("media_player."):
+                    continue
+                m_obj = meid.split(".", 1)[1]
+                m_fn = str(ment.get("attributes", {}).get("friendly_name", m_obj)).lower()
+                if m_obj == obj or (r_fn and r_fn == m_fn):
+                    media_eid = meid
+                    break
+
+    # Gjett merkeprofil ut fra tilgjengelig metadata
+    m_ent = all_ents.get(media_eid) if media_eid else None
+    r_ent = all_ents.get(remote_eid) if remote_eid else None
+    probe_txt = " ".join([
+        eid, media_eid, remote_eid,
+        str((m_ent or {}).get("attributes", {}).get("friendly_name", "")),
+        str((r_ent or {}).get("attributes", {}).get("friendly_name", "")),
+        str((m_ent or {}).get("attributes", {}).get("app_id", "")),
+        str((m_ent or {}).get("attributes", {}).get("device_class", "")),
+    ]).lower()
+
+    profile = "generic"
+    if "apple" in probe_txt or "com.apple." in probe_txt or "atv" in probe_txt:
+        profile = "apple_tv"
+    elif "webos" in probe_txt or "lg_" in probe_txt or "lg " in probe_txt:
+        profile = "webostv"
+    elif "android" in probe_txt or "shield" in probe_txt or "google_tv" in probe_txt or "chromecast" in probe_txt:
+        profile = "android_tv"
+    elif "samsung" in probe_txt or "tizen" in probe_txt:
+        profile = "samsung"
+    elif "bravia" in probe_txt or "sony" in probe_txt:
+        profile = "bravia"
+    elif "roku" in probe_txt:
+        profile = "roku"
+    elif media_eid and remote_eid:
+        # Sjekk om media_player har app_id (veldig typisk Apple TV i HA!)
+        m_attrs = (m_ent or {}).get("attributes") or {}
+        if "app_id" in m_attrs or "app_name" in m_attrs:
+            profile = "apple_tv"
+        else:
+            profile = "generic"
+    elif media_eid and not remote_eid:
+        profile = "media_only"
+
+    return {
+        "profile": profile,
+        "media_entity": media_eid,
+        "remote_entity": remote_eid,
+        "volume_entity": "",
+        "power_entity": "",
+        "overrides": {},
+        "custom_buttons": [],
+    }
+
+
+def get_remote_config(entity_id):
+    """Henter lagret (eller auto-oppdaget) fjernkontroll-oppsett for en entitet."""
+    eid = str(entity_id or "").strip()
+    auto = auto_detect_remote_config(eid)
+    saved = remotes_data.get(eid)
+    if not isinstance(saved, dict):
+        # Sjekk om tilhørende partner-entitet allerede har lagret oppsett
+        partner = auto.get("media_entity") if eid.startswith("remote.") else auto.get("remote_entity")
+        if partner and isinstance(remotes_data.get(partner), dict):
+            saved = remotes_data[partner]
+        else:
+            saved = {}
+    cfg = {
+        "profile": saved.get("profile") if saved.get("profile") in REMOTE_PROFILES else auto["profile"],
+        "media_entity": saved.get("media_entity") if "media_entity" in saved else auto["media_entity"],
+        "remote_entity": saved.get("remote_entity") if "remote_entity" in saved else auto["remote_entity"],
+        "volume_entity": str(saved.get("volume_entity") or ""),
+        "power_entity": str(saved.get("power_entity") or ""),
+        "overrides": dict(saved.get("overrides") or {}) if isinstance(saved.get("overrides"), dict) else {},
+        "custom_buttons": list(saved.get("custom_buttons") or []) if isinstance(saved.get("custom_buttons"), list) else [],
+    }
+    return cfg
+
+
+def save_remote_config_for(entity_id, cfg):
+    eid = str(entity_id or "").strip()
+    if not eid:
+        return False
+    remotes_data[eid] = {
+        "profile": cfg.get("profile", "generic"),
+        "media_entity": cfg.get("media_entity", ""),
+        "remote_entity": cfg.get("remote_entity", ""),
+        "volume_entity": cfg.get("volume_entity", ""),
+        "power_entity": cfg.get("power_entity", ""),
+        "overrides": dict(cfg.get("overrides") or {}),
+        "custom_buttons": list(cfg.get("custom_buttons") or [])[:6],
+    }
+    return save_remotes()
+
+
+def send_remote_action(entity_id, action_key, custom_cmd=None, cfg_override=None):
+    """Utfører en fjernkontrollhandling (D-pad, transport, volum på valgt lydenhet, strøm på valgt strømenhet, overstyring)."""
+    if is_read_only():
+        return False, L("BLOCKED: Read-Only mode active (Shift+L)", "BLOKKERT: Read-Only-modus er aktiv (Shift+L)")
+
+    cfg = cfg_override or get_remote_config(entity_id)
+    prof_key = cfg.get("profile", "generic")
+    prof = REMOTE_PROFILES.get(prof_key, REMOTE_PROFILES["generic"])
+    media_eid = cfg.get("media_entity") or (entity_id if entity_id.startswith("media_player.") else "")
+    remote_eid = cfg.get("remote_entity") or (entity_id if entity_id.startswith("remote.") else "")
+    vol_eid = cfg.get("volume_entity") or ""
+    pwr_eid = cfg.get("power_entity") or ""
+    overrides = cfg.get("overrides") or {}
+    act = str(action_key or "").strip().lower()
+
+    # Direkte egendefinert remote-kommando
+    if custom_cmd is not None:
+        cmd_s = str(custom_cmd).strip()
+        if not cmd_s:
+            return False, L("Empty command.", "Tom kommando.")
+        if prof.get("use_webostv_service") and media_eid and not remote_eid:
+            ok = ha_call_service("webostv", "button", {"entity_id": media_eid, "button": cmd_s})
+            return ok, (f"✓ webostv.button → {cmd_s}" if ok else f"Feil: webostv.button {cmd_s}")
+        if not remote_eid:
+            return False, L("No remote.* entity linked (open Setup).", "Ingen remote.*-entitet koblet (åpne Oppsett).")
+        ok = ha_call_service("remote", "send_command", {"entity_id": remote_eid, "command": cmd_s})
+        if ok:
+            add_log_entry("DU", f"[REMOTE] {remote_eid} → {cmd_s}")
+        return ok, (f"✓ {remote_eid} → {cmd_s}" if ok else f"Feil: {remote_eid} → {cmd_s}")
+
+    # Sjekk per-knapp overstyring først (støtter 'cmd', 'remote.x:cmd', eller 'dom.service')
+    ov = str(overrides.get(act) or "").strip()
+    if ov:
+        if ":" in ov and ov.split(":", 1)[0].startswith("remote."):
+            ov_reid, ov_cmd = ov.split(":", 1)
+            ok = ha_call_service("remote", "send_command", {"entity_id": ov_reid.strip(), "command": ov_cmd.strip()})
+            return ok, (f"✓ {ov_reid.strip()} → {ov_cmd.strip()}" if ok else f"Feil: {ov}")
+        if "." in ov and ov.split(".", 1)[0] in ("script", "scene", "automation", "button", "input_button"):
+            o_dom = ov.split(".", 1)[0]
+            o_srv = "press" if o_dom in ("button", "input_button") else ("trigger" if o_dom == "automation" else "turn_on")
+            ok = ha_call_service(o_dom, o_srv, {"entity_id": ov})
+            return ok, (f"✓ {o_dom}.{o_srv} ({ov})" if ok else f"Feil: {ov}")
+        if prof.get("use_webostv_service") and media_eid and not remote_eid:
+            ok = ha_call_service("webostv", "button", {"entity_id": media_eid, "button": ov})
+            return ok, (f"✓ webostv.button → {ov}" if ok else f"Feil: {ov}")
+        if remote_eid:
+            ok = ha_call_service("remote", "send_command", {"entity_id": remote_eid, "command": ov})
+            if ok:
+                add_log_entry("DU", f"[REMOTE] {remote_eid} → {ov}")
+            return ok, (f"✓ {remote_eid} → {ov}" if ok else f"Feil: {remote_eid} → {ov}")
+
+    with entities_lock:
+        m_ent = entity_by_id.get(media_eid) if media_eid else None
+        r_ent = entity_by_id.get(remote_eid) if remote_eid else None
+        v_ent = entity_by_id.get(vol_eid) if vol_eid else None
+        p_ent = entity_by_id.get(pwr_eid) if pwr_eid else None
+
+    # 1) VOLUM & MUTE (støtter separat volume_entity: media_player.* eller remote.*)
+    if act in ("vol_up", "vol_down", "mute"):
+        tgt_vol = vol_eid or media_eid
+        tgt_ent = v_ent if vol_eid else m_ent
+        if tgt_vol and tgt_vol.startswith("media_player."):
+            v_attrs = (tgt_ent or {}).get("attributes") or {}
+            if act == "mute":
+                cur_m = bool(v_attrs.get("is_volume_muted", False))
+                ok = ha_call_service("media_player", "volume_mute", {"entity_id": tgt_vol, "is_volume_muted": not cur_m})
+                if ok:
+                    ha_get_single_state(tgt_vol)
+                    return True, f"✓ {tgt_vol}: {'UNMUTE' if cur_m else 'MUTE'}"
+            else:
+                if v_attrs.get("volume_level") is not None:
+                    cur_v = float(v_attrs["volume_level"])
+                    step = 0.05 if act == "vol_up" else -0.05
+                    nv = max(0.0, min(1.0, round(cur_v + step, 2)))
+                    ok = ha_call_service("media_player", "volume_set", {"entity_id": tgt_vol, "volume_level": nv})
+                    if ok:
+                        ha_get_single_state(tgt_vol)
+                        return True, f"✓ {tgt_vol} VOL → {int(round(nv * 100))}%"
+                srv = "volume_up" if act == "vol_up" else "volume_down"
+                ok = ha_call_service("media_player", srv, {"entity_id": tgt_vol})
+                if ok:
+                    ha_get_single_state(tgt_vol)
+                    return True, f"✓ {tgt_vol} → {srv}"
+        if tgt_vol and tgt_vol.startswith("remote."):
+            cmd_v = prof["commands"].get(act) or ("volume_up" if act == "vol_up" else ("volume_down" if act == "vol_down" else "mute"))
+            ok = ha_call_service("remote", "send_command", {"entity_id": tgt_vol, "command": cmd_v})
+            return ok, (f"✓ {tgt_vol} → {cmd_v}" if ok else f"Feil: {tgt_vol} → {cmd_v}")
+        # Fallback til hoved-remote (f.eks. Apple TV HDMI-CEC volume_up/volume_down)
+        if remote_eid:
+            cmd_v = prof["commands"].get(act)
+            if cmd_v:
+                ok = ha_call_service("remote", "send_command", {"entity_id": remote_eid, "command": cmd_v})
+                return ok, (f"✓ {remote_eid} → {cmd_v}" if ok else f"Feil: {remote_eid} → {cmd_v}")
+        return False, L("No volume target configured (set Volume Entity in Setup).", "Ingen volum-enhet funnet (velg Volum-entitet i Oppsett).")
+
+    # 2) STRØM (støtter separat power_entity: media_player/remote/switch/osv., eller Apple TV wakeup/suspend)
+    if act in ("power", "power_on", "power_off"):
+        if pwr_eid:
+            p_dom = pwr_eid.split(".")[0] if "." in pwr_eid else ""
+            p_st = str((p_ent or {}).get("state", "")).lower()
+            want_on = (act == "power_on") or (act == "power" and p_st in ("off", "standby", "unavailable", "unknown"))
+            if p_dom == "remote":
+                srv = "turn_on" if want_on else "turn_off"
+                ok = ha_call_service("remote", srv, {"entity_id": pwr_eid})
+                if ok:
+                    ha_get_single_state(pwr_eid)
+                return ok, (f"✓ {pwr_eid} → {srv}" if ok else f"Feil: {pwr_eid} → {srv}")
+            if p_dom in ("media_player", "switch", "light", "input_boolean", "fan"):
+                srv = "turn_on" if want_on else "turn_off"
+                ok = ha_call_service(p_dom, srv, {"entity_id": pwr_eid})
+                if ok:
+                    ha_get_single_state(pwr_eid)
+                return ok, (f"✓ {pwr_eid} → {srv}" if ok else f"Feil: {pwr_eid} → {srv}")
+            if p_ent:
+                ha_toggle(p_ent)
+                ha_get_single_state(pwr_eid)
+                return True, f"✓ Toggled {pwr_eid}"
+            return False, L(f"Power entity not found: {pwr_eid}", f"Fant ikke strøm-entitet: {pwr_eid}")
+
+        # Standard strøm: for Apple TV bruk suspend/wakeup (eller remote turn_off/turn_on)
+        cur_st = str((m_ent or r_ent or {}).get("state", "")).lower()
+        want_on = (act == "power_on") or (act == "power" and cur_st in ("off", "standby"))
+        if prof_key == "apple_tv" and remote_eid:
+            cmd_p = prof["commands"]["power_on" if want_on else "power_off"]
+            ok = ha_call_service("remote", "send_command", {"entity_id": remote_eid, "command": cmd_p})
+            if ok:
+                add_log_entry("DU", f"[REMOTE] {remote_eid} → {cmd_p}")
+                if media_eid:
+                    ha_get_single_state(media_eid)
+                ha_get_single_state(remote_eid)
+            return ok, (f"✓ Apple TV → {cmd_p}" if ok else f"Feil: {remote_eid} → {cmd_p}")
+        if media_eid:
+            srv = "turn_on" if want_on else "turn_off"
+            ok = ha_call_service("media_player", srv, {"entity_id": media_eid})
+            if ok:
+                ha_get_single_state(media_eid)
+            return ok, (f"✓ {media_eid} → {srv}" if ok else f"Feil: {media_eid} → {srv}")
+        if remote_eid:
+            srv = "turn_on" if want_on else "turn_off"
+            ok = ha_call_service("remote", srv, {"entity_id": remote_eid})
+            if ok:
+                ha_get_single_state(remote_eid)
+            return ok, (f"✓ {remote_eid} → {srv}" if ok else f"Feil: {remote_eid} → {srv}")
+        return False, L("No power target available.", "Ingen strøm-mål tilgjengelig.")
+
+    # 3) TRANSPORT (play/pause/stop/prev/next)
+    if act in ("play", "pause", "stop", "play_pause", "prev", "next"):
+        # For Apple TV fungerer remote play_pause ofte mer pålitelig i tredjepartsapper
+        if act == "play_pause" and prof_key == "apple_tv" and remote_eid:
+            ok = ha_call_service("remote", "send_command", {"entity_id": remote_eid, "command": "play_pause"})
+            if ok:
+                add_log_entry("DU", f"[REMOTE] {remote_eid} → play_pause")
+                if media_eid:
+                    ha_get_single_state(media_eid)
+                return True, f"✓ {remote_eid} → play_pause"
+        if media_eid:
+            msrv = {
+                "play": "media_play",
+                "pause": "media_pause",
+                "stop": "media_stop",
+                "play_pause": "media_play_pause",
+                "prev": "media_previous_track",
+                "next": "media_next_track",
+            }[act]
+            ok = ha_call_service("media_player", msrv, {"entity_id": media_eid})
+            if ok:
+                add_log_entry("DU", f"[REMOTE] {media_eid} → {msrv}")
+                ha_get_single_state(media_eid)
+                return True, f"✓ {media_eid} → {msrv}"
+        if remote_eid and prof["commands"].get(act):
+            c = prof["commands"][act]
+            ok = ha_call_service("remote", "send_command", {"entity_id": remote_eid, "command": c})
+            return ok, (f"✓ {remote_eid} → {c}" if ok else f"Feil: {remote_eid} → {c}")
+        return False, L(f"Action '{act}' not supported for this entity.", f"Handling '{act}' støttes ikke på denne entiteten.")
+
+    # 4) D-PAD, MENY, KANALER OG TALLTASTER (0–9)
+    cmd_name = prof["commands"].get(act)
+    if not cmd_name:
+        return False, L(
+            f"Key '{act}' has no mapping in profile '{prof_key}' (add override in Setup).",
+            f"Tast '{act}' mangler i profil '{prof_key}' (legg til overstyring i Oppsett).",
+        )
+    if prof.get("use_webostv_service") and media_eid and not remote_eid:
+        ok = ha_call_service("webostv", "button", {"entity_id": media_eid, "button": cmd_name})
+        if ok:
+            add_log_entry("DU", f"[REMOTE] webostv.button {media_eid} → {cmd_name}")
+        return ok, (f"✓ webostv → {cmd_name}" if ok else f"Feil: webostv → {cmd_name}")
+    if remote_eid:
+        ok = ha_call_service("remote", "send_command", {"entity_id": remote_eid, "command": cmd_name})
+        if ok:
+            add_log_entry("DU", f"[REMOTE] {remote_eid} → {cmd_name}")
+        return ok, (f"✓ {remote_eid} → {cmd_name}" if ok else f"Feil: {remote_eid} → {cmd_name}")
+    return False, L("No remote.* entity linked (set Remote Entity in Setup).", "Ingen remote.*-entitet koblet (velg Remote-entitet i Oppsett).")
+
+
+def execute_remote_quick_button(stdscr, entity_id, btn_cfg, cfg, state=None):
+    """Kjører en av brukerens egne hurtigknapper på fjernkontrollen (source / cmd / macro)."""
+    if not isinstance(btn_cfg, dict):
+        return False, ""
+    btype = btn_cfg.get("type", "source")
+    val = str(btn_cfg.get("value") or "").strip()
+    lbl = str(btn_cfg.get("label") or val)
+    if not val:
+        return False, L("Empty quick button.", "Tom hurtigknapp.")
+    if btype == "source":
+        m_eid = cfg.get("media_entity") or (entity_id if entity_id.startswith("media_player.") else "")
+        if not m_eid:
+            return False, L("No media_player linked.", "Ingen media_player koblet.")
+        ok = ha_call_service("media_player", "select_source", {"entity_id": m_eid, "source": val})
+        if ok:
+            ha_get_single_state(m_eid)
+            add_log_entry("DU", f"[REMOTE] {m_eid} source → {val}")
+        return ok, (f"✓ {lbl} ({val})" if ok else f"Feil: source → {val}")
+    if btype == "macro":
+        st_obj = state if isinstance(state, dict) else {"page": "console", "quit": False}
+        return execute_macro(stdscr, val.lstrip(":"), st_obj)
+    return send_remote_action(entity_id, "custom", custom_cmd=val, cfg_override=cfg)
+
+
+def media_remote_setup_dialog(stdscr, entity_id, cfg):
+    """Konfigurer merkeprofil, koblet remote, egen volum-/strømenhet, knapp-overstyringer og hurtigknapper."""
+    sel_act = "profile"
+    while True:
+        prof_k = cfg.get("profile", "generic")
+        rem_e = cfg.get("remote_entity") or L("(none)", "(ingen)")
+        med_e = cfg.get("media_entity") or L("(none)", "(ingen)")
+        vol_e = cfg.get("volume_entity") or L("(auto / main player)", "(auto / hovedenhet)")
+        pwr_e = cfg.get("power_entity") or L("(auto / main device)", "(auto / hovedenhet)")
+        ov_cnt = len(cfg.get("overrides") or {})
+        qb_cnt = len(cfg.get("custom_buttons") or [])
+
+        pairs = [
+            ("profile", f"{L('Device profile ', 'Enhetsprofil   ')}: {get_remote_profile_label(prof_k)} ▸"),
+            ("remote_e", f"{L('Remote entity  ', 'Remote-entitet ')}: {rem_e} ▸"),
+            ("media_e", f"{L('Media entity   ', 'Media-entitet  ')}: {med_e} ▸"),
+            ("vol_e", f"{L('Volume entity  ', 'Volum-entitet  ')}: {vol_e} ▸"),
+            ("pwr_e", f"{L('Power entity   ', 'Strøm-entitet  ')}: {pwr_e} ▸"),
+            ("overrides", f"{L('Key overrides  ', 'Tast-overstyr. ')}: {ov_cnt} {L('configured', 'satt')} ▸"),
+            ("quick_btns", f"{L('Quick buttons  ', 'Hurtigknapper  ')}: {qb_cnt}/4 (F1–F4) ▸"),
+            ("reset", L("Reset to auto-detected defaults", "Tilbakestill til auto-oppdaget oppsett")),
+            ("done", L("Done (save & back to remote)", "Ferdig (lagre & tilbake til fjernkontroll)")),
+        ]
+        ids = [aid for aid, _ in pairs]
+        init_i = ids.index(sel_act) if sel_act in ids else 0
+        ch = list_popup(
+            stdscr,
+            f"{L('Remote Setup', 'Fjernkontroll-oppsett')}: {entity_id}",
+            [lbl for _, lbl in pairs],
+            initial_index=init_i,
+            allow_lr=True,
+        )
+        lr_d = 0
+        if isinstance(ch, tuple) and len(ch) == 2 and ch[0] in ("__LEFT__", "__RIGHT__"):
+            lr_d = -1 if ch[0] == "__LEFT__" else 1
+            ch = ch[1]
+        act = dict((lbl, aid) for aid, lbl in pairs).get(ch)
+        if not act or act == "done":
+            save_remote_config_for(entity_id, cfg)
+            return cfg
+        sel_act = act
+
+        if act == "profile":
+            if lr_d != 0:
+                pi = REMOTE_PROFILE_ORDER.index(prof_k) if prof_k in REMOTE_PROFILE_ORDER else 0
+                cfg["profile"] = REMOTE_PROFILE_ORDER[(pi + lr_d) % len(REMOTE_PROFILE_ORDER)]
+                save_remote_config_for(entity_id, cfg)
+            else:
+                opts = [(k, get_remote_profile_label(k)) for k in REMOTE_PROFILE_ORDER]
+                picked = pick_setting_option(stdscr, L("Select Remote Profile", "Velg fjernkontroll-profil"), opts, prof_k)
+                if picked:
+                    cfg["profile"] = picked
+                    save_remote_config_for(entity_id, cfg)
+
+        elif act == "remote_e" and lr_d == 0:
+            clr = L("(Clear – no remote.*)", "(Fjern – ingen remote.*)")
+            pick_lbl = L("Pick remote.* entity...", "Velg remote.*-entitet...")
+            c = list_popup(stdscr, L("Remote Entity", "Remote-entitet"), [pick_lbl, clr])
+            if c == clr:
+                cfg["remote_entity"] = ""
+                save_remote_config_for(entity_id, cfg)
+            elif c == pick_lbl:
+                pe = pick_entity_popup(stdscr, L("Select remote.* entity", "Velg remote.*-entitet"), domain_filter="remote")
+                if pe:
+                    cfg["remote_entity"] = pe
+                    save_remote_config_for(entity_id, cfg)
+
+        elif act == "media_e" and lr_d == 0:
+            clr = L("(Clear – no media_player.*)", "(Fjern – ingen media_player.*)")
+            pick_lbl = L("Pick media_player.* entity...", "Velg media_player.*-entitet...")
+            c = list_popup(stdscr, L("Media Entity", "Media-entitet"), [pick_lbl, clr])
+            if c == clr:
+                cfg["media_entity"] = ""
+                save_remote_config_for(entity_id, cfg)
+            elif c == pick_lbl:
+                pe = pick_entity_popup(stdscr, L("Select media_player.* entity", "Velg media_player.*-entitet"), domain_filter="media_player")
+                if pe:
+                    cfg["media_entity"] = pe
+                    save_remote_config_for(entity_id, cfg)
+
+        elif act == "vol_e" and lr_d == 0:
+            clr = L("(Auto – follow main player)", "(Auto – følg hovedenhet)")
+            pick_m = L("Pick media_player.* (Sonos / Receiver / TV)...", "Velg media_player.* (Sonos / Forsterker / TV)...")
+            pick_r = L("Pick remote.* (IR amplifier / soundbar)...", "Velg remote.* (IR forsterker / lydplanke)...")
+            c = list_popup(stdscr, L("Separate Volume Target", "Egen volum-enhet"), [pick_m, pick_r, clr])
+            if c == clr:
+                cfg["volume_entity"] = ""
+                save_remote_config_for(entity_id, cfg)
+            elif c == pick_m:
+                pe = pick_entity_popup(stdscr, L("Select Volume media_player", "Velg media_player for volum"), domain_filter="media_player")
+                if pe:
+                    cfg["volume_entity"] = pe
+                    save_remote_config_for(entity_id, cfg)
+            elif c == pick_r:
+                pe = pick_entity_popup(stdscr, L("Select Volume remote", "Velg remote for volum"), domain_filter="remote")
+                if pe:
+                    cfg["volume_entity"] = pe
+                    save_remote_config_for(entity_id, cfg)
+
+        elif act == "pwr_e" and lr_d == 0:
+            clr = L("(Auto – control main device)", "(Auto – styr hovedenhet)")
+            pick_any = L("Pick ANY entity (TV / remote / switch / receiver)...", "Velg VALGFRI entitet (TV / remote / bryter / forsterker)...")
+            c = list_popup(stdscr, L("Power Button Target", "Mål for strømknapp"), [pick_any, clr])
+            if c == clr:
+                cfg["power_entity"] = ""
+                save_remote_config_for(entity_id, cfg)
+            elif c == pick_any:
+                pe = pick_entity_popup(stdscr, L("Select entity for Power button", "Velg entitet for strømknapp"))
+                if pe:
+                    cfg["power_entity"] = pe
+                    save_remote_config_for(entity_id, cfg)
+
+        elif act == "overrides" and lr_d == 0:
+            ov = cfg.setdefault("overrides", {})
+            prof_cmds = REMOTE_PROFILES.get(prof_k, {}).get("commands", {})
+            while True:
+                o_rows = []
+                o_keys = []
+                for k_id, k_lbl in REMOTE_OVERRIDABLE_ACTIONS:
+                    cur_ov = ov.get(k_id, "")
+                    def_c = prof_cmds.get(k_id, "-")
+                    disp = f"CUSTOM: {cur_ov}" if cur_ov else f"(default: {def_c})"
+                    o_rows.append(f"{k_lbl:<18} →  {disp}")
+                    o_keys.append(k_id)
+                o_rows.append(L("Clear all overrides", "Nullstill alle overstyringer"))
+                o_keys.append("__clear__")
+                o_rows.append(L("Back", "Tilbake"))
+                o_keys.append("__back__")
+                och = list_popup(stdscr, L("Button Command Overrides", "Overstyring av knappkommandoer"), o_rows)
+                if not och or och not in o_rows:
+                    break
+                ok_id = o_keys[o_rows.index(och)]
+                if ok_id == "__back__":
+                    break
+                if ok_id == "__clear__":
+                    ov.clear()
+                    save_remote_config_for(entity_id, cfg)
+                    continue
+                nv = input_popup(
+                    stdscr,
+                    f"{L('Override key', 'Overstyr tast')}: {ok_id}",
+                    L("Command (e.g. top_menu, remote.ir:KEY_PWR, script.x – empty=default):", "Kommando (f.eks. top_menu, remote.ir:KEY_PWR, script.x – tomt=standard):"),
+                    initial_value=ov.get(ok_id, ""),
+                    max_len=80,
+                )
+                if nv is not None:
+                    if nv.strip():
+                        ov[ok_id] = nv.strip()
+                    else:
+                        ov.pop(ok_id, None)
+                    save_remote_config_for(entity_id, cfg)
+
+        elif act == "quick_btns" and lr_d == 0:
+            qbs = cfg.setdefault("custom_buttons", [])
+            while True:
+                q_rows = []
+                for qi, qb in enumerate(qbs[:4]):
+                    q_rows.append(f"F{qi + 1}: [{qb.get('label', '?')}]  ({qb.get('type', 'source')}: {qb.get('value', '')})")
+                if len(qbs) < 4:
+                    q_rows.append(L("+ Add quick button (App/Source, Remote cmd, or TSO Macro)...", "+ Legg til hurtigknapp (App/Kilde, Remote-cmd, eller TSO-makro)..."))
+                q_rows.append(L("Back", "Tilbake"))
+                qch = list_popup(stdscr, L("Custom Quick Buttons (F1–F4)", "Egne hurtigknapper (F1–F4)"), q_rows)
+                if not qch or qch == L("Back", "Tilbake"):
+                    break
+                if qch.startswith("+ "):
+                    t_opts = [
+                        ("source", L("App / Source from media_player source_list", "App / Kilde fra media_player source_list")),
+                        ("cmd", L("Remote command (remote.send_command)", "Fjernkontroll-kommando (remote.send_command)")),
+                        ("macro", L("TSO Macro (:macro)", "TSO-makro (:makro)")),
+                    ]
+                    bt = pick_setting_option(stdscr, L("Quick Button Type", "Type hurtigknapp"), t_opts, "source")
+                    if not bt:
+                        continue
+                    bval = None
+                    blbl = ""
+                    if bt == "source":
+                        m_eid = cfg.get("media_entity") or (entity_id if entity_id.startswith("media_player.") else "")
+                        with entities_lock:
+                            m_ent = entity_by_id.get(m_eid)
+                        srcs = (m_ent or {}).get("attributes", {}).get("source_list") or []
+                        if srcs:
+                            bval = list_popup(stdscr, L("Select App / Source", "Velg App / Kilde"), [str(s) for s in srcs])
+                        else:
+                            bval = input_popup(stdscr, L("Source Name", "Kildenavn"), L("Exact source / app name:", "Eksakt kilde-/appnavn:"), max_len=48)
+                        blbl = str(bval or "")[:14]
+                    elif bt == "macro":
+                        mnames = sorted(macros_data.keys())
+                        if mnames:
+                            mp = list_popup(stdscr, L("Select TSO Macro", "Velg TSO-makro"), [f":{m}  →  {macros_data[m][:30]}" for m in mnames])
+                            if mp:
+                                bval = mp.split()[0].lstrip(":")
+                                blbl = f":{bval}"[:14]
+                        else:
+                            list_popup(stdscr, L("No Macros", "Ingen makroer"), [L("Create macros first with :macro add", "Opprett makroer først med :macro add")])
+                    else:
+                        bval = input_popup(stdscr, L("Remote Command", "Remote-kommando"), L("Command to send (e.g. top_menu, screensaver):", "Kommando å sende (f.eks. top_menu, screensaver):"), max_len=48)
+                        blbl = str(bval or "")[:14]
+                    if bval:
+                        custom_l = input_popup(stdscr, L("Button Label", "Knappetekst"), L("Short label shown on remote (max 14 chars):", "Kort tekst på fjernkontrollen (maks 14 tegn):"), initial_value=blbl, max_len=14)
+                        if custom_l is not None:
+                            qbs.append({"label": (custom_l.strip() or blbl)[:14], "type": bt, "value": str(bval).strip()})
+                            save_remote_config_for(entity_id, cfg)
+                else:
+                    qi = q_rows.index(qch)
+                    if 0 <= qi < len(qbs):
+                        rm_opt = L("Remove this quick button", "Fjern denne hurtigknappen")
+                        rn_opt = L("Rename button label", "Endre knappetekst")
+                        sub_q = list_popup(stdscr, f"F{qi + 1}: {qbs[qi].get('label', '')}", [rn_opt, rm_opt, L("Cancel", "Avbryt")])
+                        if sub_q == rm_opt:
+                            qbs.pop(qi)
+                            save_remote_config_for(entity_id, cfg)
+                        elif sub_q == rn_opt:
+                            nl = input_popup(stdscr, L("Button Label", "Knappetekst"), L("Short label:", "Kort tekst:"), initial_value=qbs[qi].get("label", ""), max_len=14)
+                            if nl and nl.strip():
+                                qbs[qi]["label"] = nl.strip()[:14]
+                                save_remote_config_for(entity_id, cfg)
+
+        elif act == "reset" and lr_d == 0:
+            remotes_data.pop(entity_id, None)
+            save_remotes()
+            cfg = auto_detect_remote_config(entity_id)
+
+
+def media_remote_popup(stdscr, entity_id, state=None):
+    """Retro TV- & Mediefjernkontroll med live LCD-display, D-pad, volum på egen lydenhet, strøm, 0–9, hurtigknapper og tastatur+mus."""
+    eid = str(entity_id or "").strip()
+    if not eid:
+        return None
+    cfg = get_remote_config(eid)
+    feedback = ""
+    last_flash_id = ""
+    last_flash_ts = 0.0
+    stdscr.timeout(UI_REFRESH_MS)
+    try:
+        while True:
+            media_eid = cfg.get("media_entity") or (eid if eid.startswith("media_player.") else "")
+            remote_eid = cfg.get("remote_entity") or (eid if eid.startswith("remote.") else "")
+            vol_eid = cfg.get("volume_entity") or ""
+            pwr_eid = cfg.get("power_entity") or ""
+            prof_key = cfg.get("profile", "generic")
+            qbs = (cfg.get("custom_buttons") or [])[:4]
+
+            with entities_lock:
+                m_ent = entity_by_id.get(media_eid) if media_eid else None
+                r_ent = entity_by_id.get(remote_eid) if remote_eid else None
+                v_ent = entity_by_id.get(vol_eid) if vol_eid else m_ent
+            main_ent = m_ent or r_ent
+            fname = str((main_ent or {}).get("attributes", {}).get("friendly_name", eid))
+
+            # LCD-display øverst (Spiller nå + fremdrift + volumbar fra volume_entity!)
+            mi = get_media_player_live_info(m_ent) if m_ent else None
+            if mi:
+                st_u = mi["state"].upper()
+                ico = "▶" if mi["state"] == "playing" else ("||" if mi["state"] == "paused" else "●")
+                src_lbl = mi.get("app_display") or mi.get("source") or ""
+                src_s = f" ({src_lbl})" if src_lbl else ""
+                np_s = f" · {mi['now_playing']}" if mi.get("now_playing") else ""
+                lcd1 = f"{ico} {st_u}{src_s}{np_s}"
+            elif main_ent:
+                lcd1 = f"● {str(main_ent.get('state', '')).upper()}  ({eid})"
+            else:
+                lcd1 = f"? {eid}"
+
+            v_attrs = (v_ent or {}).get("attributes") or {}
+            vol_str = ""
+            if v_attrs.get("volume_level") is not None:
+                v_frac = max(0.0, min(1.0, float(v_attrs["volume_level"])))
+                m_tag = " MUTE" if v_attrs.get("is_volume_muted") else ""
+                v_src = f" [{vol_eid.split('.', 1)[1][:10]}]" if vol_eid else ""
+                vol_str = f"VOL {format_retro_bar(v_frac, 8)} {int(round(v_frac * 100))}%{m_tag}{v_src}"
+            elif vol_eid:
+                vol_str = f"VOL → {vol_eid}"
+
+            if mi and mi.get("frac") is not None:
+                lcd2_left = f"{format_retro_bar(mi['frac'], 14)} {mi.get('pos_text', '')}"
+            else:
+                links = []
+                if remote_eid:
+                    links.append(f"REM:{remote_eid.split('.', 1)[1][:14]}")
+                if pwr_eid:
+                    links.append(f"PWR:{pwr_eid.split('.', 1)[1][:12]}")
+                lcd2_left = " │ ".join(links) or L("Ready", "Klar")
+
+            h, w = stdscr.getmaxyx()
+            width = max(72, min(w - 4, 86))
+            has_qbs = bool(qbs)
+            height = min(h - 2, 20 + (2 if has_qbs else 0))
+            x = max(0, (w - width) // 2)
+            y = max(0, (h - height) // 2)
+            inner_w = max(20, width - 4)
+
+            redraw_background()
+            prof_short = REMOTE_PROFILES.get(prof_key, {}).get("name", prof_key).split("/")[0].strip()[:14]
+            title_s = f"REMOTE: {fname[:max(10, width - 30)]} [{prof_short}]"
+            draw_popup_frame(stdscr, y, x, height, width, title_s)
+
+            # LCD-display (2 linjer)
+            safe_addstr(stdscr, y + 2, x + 2, f" {lcd1}"[:inner_w].ljust(inner_w), curses.color_pair(1) | curses.A_BOLD)
+            if vol_str and len(lcd2_left) + len(vol_str) + 2 <= inner_w:
+                lcd2 = lcd2_left + (" " * (inner_w - len(lcd2_left) - len(vol_str))) + vol_str
+            else:
+                lcd2 = f"{lcd2_left}  {vol_str}".strip()
+            safe_addstr(stdscr, y + 3, x + 2, f" {lcd2}"[:inner_w].ljust(inner_w), curses.color_pair(2))
+            safe_addstr(stdscr, y + 4, x + 1, "─" * (width - 2), curses.color_pair(2) | curses.A_DIM)
+
+            # Knapp-rendering + hitboxes
+            hitboxes = []  # [(by, bx1, bx2, btn_id, payload)]
+            now_t = time.time()
+            flash_active = last_flash_id if (now_t - last_flash_ts) < 0.35 else ""
+
+            def _draw_btn(by, bx, label, btn_id, payload=None):
+                if by >= y + height - 4 or bx + len(label) + 4 > x + width - 1:
+                    return bx
+                txt = f"[ {label} ]"
+                fl_key = f"{btn_id}:{payload}" if payload is not None else btn_id
+                is_fl = (flash_active == fl_key)
+                b_attr = (curses.color_pair(9) | curses.A_BOLD) if is_fl else (curses.color_pair(1) | curses.A_BOLD)
+                safe_addstr(stdscr, by, bx, txt, b_attr)
+                hitboxes.append((by, bx, bx + len(txt) - 1, btn_id, payload))
+                return bx + len(txt) + 1
+
+            left_x = x + 3
+            right_x = x + 29
+
+            # Venstre side: D-PAD + talltaster
+            _draw_btn(y + 6, left_x + 6, "▲ UP", "act", "up")
+            _draw_btn(y + 8, left_x, "◀", "act", "left")
+            _draw_btn(y + 8, left_x + 7, "OK", "act", "ok")
+            _draw_btn(y + 8, left_x + 15, "▶", "act", "right")
+            _draw_btn(y + 10, left_x + 5, "▼ DOWN", "act", "down")
+
+            # Talltaster 1–5 og 6–0 (på rader y+12 og y+13 hvis plass)
+            if y + 13 < y + height - 4:
+                nx = left_x
+                for d in ("1", "2", "3", "4", "5"):
+                    txt = f"[{d}]"
+                    safe_addstr(stdscr, y + 12, nx, txt, curses.color_pair(2) | curses.A_BOLD)
+                    hitboxes.append((y + 12, nx, nx + 2, "act", d))
+                    nx += 4
+                nx = left_x
+                for d in ("6", "7", "8", "9", "0"):
+                    txt = f"[{d}]"
+                    safe_addstr(stdscr, y + 13, nx, txt, curses.color_pair(2) | curses.A_BOLD)
+                    hitboxes.append((y + 13, nx, nx + 2, "act", d))
+                    nx += 4
+
+            # Skillelinje mellom D-pad og kontrollpanel
+            for vy in range(y + 5, min(y + 15, y + height - 4)):
+                safe_addstr(stdscr, vy, right_x - 2, "│", curses.color_pair(2) | curses.A_DIM)
+
+            # Høyre side: Strøm / Meny / Transport / Volum / Kanal / Kilde / Oppsett (med hurtigtast merket på hver knapp!)
+            rx = _draw_btn(y + 6, right_x, "p:PWR", "act", "power")
+            rx = _draw_btn(y + 6, rx, "h:HOME", "act", "home")
+            _draw_btn(y + 6, rx, "b:BACK", "act", "back")
+
+            rx = _draw_btn(y + 8, right_x, "[:<<", "act", "prev")
+            rx = _draw_btn(y + 8, rx, "Spc:▶/||", "act", "play_pause")
+            rx = _draw_btn(y + 8, rx, "]:>>", "act", "next")
+            _draw_btn(y + 8, rx, "t:TV", "act", "tv")
+
+            rx = _draw_btn(y + 10, right_x, "-:VOL-", "act", "vol_down")
+            rx = _draw_btn(y + 10, rx, "m:MUTE", "act", "mute")
+            _draw_btn(y + 10, rx, "+:VOL+", "act", "vol_up")
+
+            rx = _draw_btn(y + 12, right_x, "PgDn:CH-", "act", "ch_down")
+            rx = _draw_btn(y + 12, rx, L("s:Source", "s:Kilde"), "source", None)
+            _draw_btn(y + 12, rx, "PgUp:CH+", "act", "ch_up")
+
+            rx = _draw_btn(y + 14, right_x, L("c:Send cmd...", "c:Send cmd..."), "custom_cmd", None)
+            _draw_btn(y + 14, rx, L("o:Setup", "o:Oppsett"), "setup", None)
+
+            # Valgfri rad med egne hurtigknapper (F1–F4)
+            if has_qbs and y + 16 < y + height - 4:
+                qx = x + 3
+                for qi, qb in enumerate(qbs):
+                    qx = _draw_btn(y + 16, qx, f"F{qi + 1}:{qb.get('label', '?')[:11]}", f"qb_{qi}", qb)
+
+            # Tilbakemelding + 2-linjers komplett hurtigtaststripe nederst
+            if feedback:
+                safe_addstr(stdscr, y + height - 4, x + 2, feedback[:inner_w].ljust(inner_w), curses.color_pair(5) | curses.A_BOLD)
+            hint1 = L(
+                "↑↓←→:D-Pad  Enter:OK  Bksp/b:Back  h:Home  t:TV  Space:Play/Pause  0-9:Num",
+                "↑↓←→:D-Pad  Enter:OK  Bksp/b:Tilb  h:Hjem  t:TV  Space:Spill/Pause 0-9:Tall",
+            )
+            hint2 = L(
+                "+/-:Vol  m:Mute  [/]:Prev/Next  PgUp/Dn:CH  s:Source  p:Pwr  c:Cmd  o:Setup  q:Close",
+                "+/-:Vol  m:Demp  [/]:Forr/Nest  PgUp/Dn:CH  s:Kilde   p:Str  c:Cmd  o:Opps   q:Lukk",
+            )
+            safe_addstr(stdscr, y + height - 3, x + 2, hint1[:inner_w], curses.color_pair(2) | curses.A_DIM)
+            safe_addstr(stdscr, y + height - 2, x + 2, hint2[:inner_w], curses.color_pair(2) | curses.A_DIM)
+            stdscr.refresh()
+
+            key = stdscr.getch()
+            if key == -1:
+                continue
+            if key in (27, ord("q")):
+                return feedback or L("Closed Media Remote.", "Lukket Mediefjernkontroll.")
+
+            trig_kind, trig_val = None, None
+            if key == curses.KEY_MOUSE:
+                try:
+                    _, mx, my, _, bstate = curses.getmouse()
+                    if not is_mouse_left_click(bstate):
+                        continue
+                    if not (x <= mx < x + width and y <= my < y + height):
+                        return feedback or ""
+                    for by, bx1, bx2, b_id, b_pay in hitboxes:
+                        if my == by and bx1 <= mx <= bx2:
+                            trig_kind, trig_val = b_id, b_pay
+                            break
+                except curses.error:
+                    pass
+            elif key == curses.KEY_UP:
+                trig_kind, trig_val = "act", "up"
+            elif key == curses.KEY_DOWN:
+                trig_kind, trig_val = "act", "down"
+            elif key == curses.KEY_LEFT:
+                trig_kind, trig_val = "act", "left"
+            elif key == curses.KEY_RIGHT:
+                trig_kind, trig_val = "act", "right"
+            elif is_enter_key(key):
+                trig_kind, trig_val = "act", "ok"
+            elif key in (curses.KEY_BACKSPACE, 127, 8, ord("b"), ord("B")):
+                trig_kind, trig_val = "act", "back"
+            elif key in (ord("h"), ord("H")):
+                trig_kind, trig_val = "act", "home"
+            elif key in (ord("t"), ord("T")):
+                trig_kind, trig_val = "act", "tv"
+            elif key == ord(" "):
+                trig_kind, trig_val = "act", "play_pause"
+            elif key in (ord("+"), ord("=")):
+                trig_kind, trig_val = "act", "vol_up"
+            elif key == ord("-"):
+                trig_kind, trig_val = "act", "vol_down"
+            elif key in (ord("m"), ord("M")):
+                trig_kind, trig_val = "act", "mute"
+            elif key in (ord("["), ord(",")):
+                trig_kind, trig_val = "act", "prev"
+            elif key in (ord("]"), ord(".")):
+                trig_kind, trig_val = "act", "next"
+            elif key == curses.KEY_PPAGE:
+                trig_kind, trig_val = "act", "ch_up"
+            elif key == curses.KEY_NPAGE:
+                trig_kind, trig_val = "act", "ch_down"
+            elif key in (ord("p"), ord("P")):
+                trig_kind, trig_val = "act", "power"
+            elif key in (ord("s"), ord("S")):
+                trig_kind = "source"
+            elif key in (ord("c"), ord("C")):
+                trig_kind = "custom_cmd"
+            elif key in (ord("o"), ord("O"), ord("e"), ord("E")):
+                trig_kind = "setup"
+            elif ord("0") <= key <= ord("9"):
+                trig_kind, trig_val = "act", chr(key)
+            elif key in (curses.KEY_F1, curses.KEY_F2, curses.KEY_F3, curses.KEY_F4):
+                qi = key - curses.KEY_F1
+                if 0 <= qi < len(qbs):
+                    trig_kind, trig_val = f"qb_{qi}", qbs[qi]
+
+            if trig_kind:
+                last_flash_id = f"{trig_kind}:{trig_val}" if (trig_val is not None and not isinstance(trig_val, dict)) else trig_kind
+                last_flash_ts = time.time()
+
+            if trig_kind == "act" and trig_val:
+                _, feedback = send_remote_action(eid, trig_val, cfg_override=cfg)
+            elif trig_kind == "source":
+                if not media_eid:
+                    feedback = L("No media_player linked (configure in Setup).", "Ingen media_player koblet (velg i Oppsett).")
+                else:
+                    with entities_lock:
+                        cur_m = entity_by_id.get(media_eid)
+                    srcs = (cur_m or {}).get("attributes", {}).get("source_list") or []
+                    if not srcs:
+                        feedback = L("No sources/apps listed by this player.", "Ingen kilder/apper rapportert fra denne spilleren.")
+                    else:
+                        ch_s = pick_setting_option(stdscr, L("Select App / Source", "Velg App / Kilde"), [(str(s), str(s)) for s in srcs], (cur_m or {}).get("attributes", {}).get("source"))
+                        if ch_s:
+                            if ha_call_service("media_player", "select_source", {"entity_id": media_eid, "source": ch_s}):
+                                ha_get_single_state(media_eid)
+                                add_log_entry("DU", f"[REMOTE] {media_eid} source → {ch_s}")
+                                feedback = f"✓ {L('Source', 'Kilde')} → {ch_s}"
+                            else:
+                                feedback = L("Could not switch source.", "Kunne ikke bytte kilde.")
+            elif trig_kind == "custom_cmd":
+                cv = input_popup(stdscr, L("Send Remote Command", "Send fjernkontroll-kommando"), L("Command name (e.g. top_menu, screensaver, KEY_INFO):", "Kommandonavn (f.eks. top_menu, screensaver, KEY_INFO):"), max_len=64)
+                if cv and cv.strip():
+                    _, feedback = send_remote_action(eid, "custom", custom_cmd=cv.strip(), cfg_override=cfg)
+            elif trig_kind == "setup":
+                cfg = media_remote_setup_dialog(stdscr, eid, cfg)
+                feedback = L("Saved remote setup.", "Lagret fjernkontroll-oppsett.")
+            elif trig_kind and trig_kind.startswith("qb_") and trig_val:
+                _, feedback = execute_remote_quick_button(stdscr, eid, trig_val, cfg, state=state)
+    finally:
+        stdscr.timeout(UI_REFRESH_MS)
+
+
 def crt_touch_control_popup(stdscr, entity, board=None, tile_idx=None):
     """Retro CRT Touch / Lyspenn-kontrollpopup med store klikkbare knapper, live status og full tastatur/mus-støtte."""
     if not entity:
@@ -7207,7 +8349,7 @@ def crt_touch_control_popup(stdscr, entity, board=None, tile_idx=None):
             mi = get_media_player_live_info(cur_ent)
             slider = get_entity_slider_info(cur_ent)
             if ti:
-                live_parts.append(f"⏱ {ti['text']} ({st_raw.upper()})")
+                live_parts.append(f"[T] {ti['text']} ({st_raw.upper()})")
             elif mi:
                 np = f" · {mi['now_playing']}" if mi["now_playing"] else ""
                 pt = f" [{mi['pos_text']}]" if mi["pos_text"] else ""
@@ -7359,7 +8501,7 @@ def execute_wallboard_tile_action(stdscr, state, board, tile_idx, trigger="enter
     elif trigger == "hotkey":
         if t_mode == "macro" or raw_act == "macro":
             eff = "macro"
-        elif raw_act in ("toggle_all", "inspector", "none"):
+        elif raw_act in ("toggle_all", "inspector", "none", "remote"):
             eff = raw_act
         elif raw_act in ("entity", "entity_toggle"):
             eff = "toggle_entity"
@@ -7397,6 +8539,22 @@ def execute_wallboard_tile_action(stdscr, state, board, tile_idx, trigger="enter
             state["wall_kiosk"] = False
             state["insp_entity_id"] = primary["entity_id"]
             state["page"] = "inspector"
+        return
+
+    if eff == "remote":
+        target_eid = tile.get("action_entity") or ""
+        if not target_eid:
+            # Velg første media_player eller remote i ruten, ellers primary
+            for e in resolved:
+                if e["entity_id"].split(".")[0] in ("media_player", "remote"):
+                    target_eid = e["entity_id"]
+                    break
+            if not target_eid and primary:
+                target_eid = primary["entity_id"]
+        if not target_eid:
+            state["tso_last_msg"] = L("No media/remote entity on tile", "Ingen media/remote-entitet på ruten")
+            return
+        state["tso_last_msg"] = media_remote_popup(stdscr, target_eid, state=state) or ""
         return
 
     if eff == "toggle_all":
@@ -7471,8 +8629,8 @@ def execute_wallboard_tile_action(stdscr, state, board, tile_idx, trigger="enter
             lbl = f"{fn}  [{get_live_state_badge(e, compact=True)}]  ({e['entity_id']})"
             p_rows.append(lbl)
             p_map[lbl] = ("entity", e)
-        tog_all_lbl = L("⚡ Toggle all controllable in tile", "⚡ Toggle alle styrbare i ruten")
-        edit_lbl = L("✎ Edit tile...", "✎ Rediger rute...")
+        tog_all_lbl = L("» Toggle all controllable in tile", "» Toggle alle styrbare i ruten")
+        edit_lbl = L("* Edit tile...", "* Rediger rute...")
         p_rows.append(tog_all_lbl)
         p_map[tog_all_lbl] = ("toggle_all", None)
         p_rows.append(edit_lbl)
@@ -7750,7 +8908,7 @@ def draw_wallboard_page(stdscr, state, favorites_list, watch_h=0):
                     sline = f"{lbl}{format_retro_bar(ti_card['frac'], bar_w)} {int(round(ti_card['frac'] * 100))}%"
                     safe_addstr(stdscr, y1 + 4, x1 + 2, sline[:inner_w], _ta(curses.color_pair(7)))
             else:
-                ico = "⏱" if ti_card["state"] == "active" else "⏸"
+                ico = "[T]" if ti_card["state"] == "active" else "||"
                 badge = f" {ico} {ti_card['text']} "
                 cx = x1 + 2 + max(0, (inner_w - len(badge)) // 2)
                 safe_addstr(stdscr, y1 + 1, cx, badge[:inner_w], t_attr)
@@ -7759,7 +8917,7 @@ def draw_wallboard_page(stdscr, state, favorites_list, watch_h=0):
                     sline = f"{format_retro_bar(ti_card['frac'], bar_w)} {int(round(ti_card['frac'] * 100))}%"
                     safe_addstr(stdscr, y1 + 2, x1 + 2, sline[:inner_w], _ta(curses.color_pair(7)))
         elif mi_card:
-            ico = "●" if st == "playing" else ("⏸" if st == "paused" else "○")
+            ico = "●" if st == "playing" else ("||" if st == "paused" else "○")
             app_part = f" ({mi_card['app_display']})" if mi_card["app_display"] else ""
             head = f"{ico} {st.upper()}{app_part}"
             safe_addstr(stdscr, y1 + 1, x1 + 2, head[:inner_w], _ta(get_state_color(st), bold=True))
@@ -7785,7 +8943,7 @@ def draw_wallboard_page(stdscr, state, favorites_list, watch_h=0):
             if row_cur > y2 - 1:
                 meta_reserve = 0
         elif ts_card:
-            badge = f" ⏱ {ts_card['rel_text'].upper()} "
+            badge = f" [T] {ts_card['rel_text'].upper()} "
             cx = x1 + 2 + max(0, (inner_w - len(badge)) // 2)
             safe_addstr(stdscr, y1 + 1, cx, badge[:inner_w], _ta(curses.color_pair(5), bold=True))
             if usable_h >= 2 and y1 + 2 < y2:
@@ -9918,12 +11076,14 @@ def load_macros():
     global macros_data
     if not os.path.exists(MACROS_PATH):
         macros_data = {}
+        _sync_mtimes["macros"] = 0.0
         return False
     try:
         with open(MACROS_PATH, "r", encoding="utf-8") as f:
             raw = json.load(f)
         if isinstance(raw, dict):
             macros_data = {str(k).strip().lower(): str(v).strip() for k, v in raw.items() if str(k).strip() and str(v).strip()}
+            _sync_mtimes["macros"] = _get_file_mtime(MACROS_PATH)
             return True
     except Exception as e:
         add_log_entry("ERR", f"Could not read macros file: {e}", level="error")
@@ -9933,11 +11093,8 @@ def load_macros():
 
 def save_macros():
     try:
-        parent = os.path.dirname(MACROS_PATH)
-        if parent and not os.path.exists(parent):
-            os.makedirs(parent, exist_ok=True)
-        with open(MACROS_PATH, "w", encoding="utf-8") as f:
-            json.dump(macros_data, f, indent=2, ensure_ascii=False)
+        _atomic_write_text(MACROS_PATH, json.dumps(macros_data, indent=2, ensure_ascii=False))
+        _sync_mtimes["macros"] = _get_file_mtime(MACROS_PATH)
         return True
     except Exception as e:
         add_log_entry("ERR", f"Could not save macros file: {e}", level="error")
@@ -10314,6 +11471,7 @@ def get_tso_command_meta():
         ("toggle",  L("Toggle entity state", "Bytt tilstand (toggle) på entitet"), True),
         ("timer",   L("Control timer: timer <id> <start|on|pause|cancel|finish> [10m]", "Styr timer: timer <id> <start|on|pause|cancel|finish> [10m]"), True),
         ("media",   L("Control media_player: media <id> <play|pause|next|vol|source>", "Styr mediespiller: media <id> <play|pause|next|vol|source>"), True),
+        ("remote",  L("Open Media Remote or send key: remote <id> [up|ok|back|home|...]", "Åpne Mediefjernkontroll eller send tast: remote <id> [up|ok|back|home|...]"), True),
         ("lock",    L("Lock a lock.* entity (filters lock.*)", "Lås en dørlås (filtrerer lock.*)"), True),
         ("unlock",  L("Unlock a lock.* entity (filters lock.*)", "Lås opp en dørlås (filtrerer lock.*)"), True),
         ("scene",   L("Activate scene (filters scene.*, opt. transition sec)", "Aktiver scene (filtrerer scene.*, valgfri transition sek)"), True),
@@ -10843,6 +12001,7 @@ def tso_rank_entity_suggestions(cmd, query, prefix_head, needs_more=False, max_i
     strict_domains = {
         "timer": {"timer"},
         "media": {"media_player"},
+        "remote": {"media_player", "remote"},
         "lock": {"lock"},
         "unlock": {"lock"},
         "scene": {"scene"},
@@ -11141,6 +12300,8 @@ def tso_get_suggestions(buffer):
     if arg_idx == 1:
         if cmd in ("on", "off", "toggle", "lock", "unlock", "scene", "activate", "run", "trigger", "press", "go", "insp", "ctrl", "fav", "unfav", "history", "watch", "unwatch", "export", "refs"):
             return tso_rank_entity_suggestions(cmd, cur_arg, prefix_head, needs_more=False)
+        if cmd == "remote":
+            return tso_rank_entity_suggestions("remote", cur_arg, prefix_head, needs_more=False)
         if cmd in ("timer", "media", "dim", "temp", "vol", "pos", "rawset"):
             return tso_rank_entity_suggestions(cmd, cur_arg, prefix_head, needs_more=True)
         if cmd == "set":
@@ -11340,6 +12501,12 @@ def tso_get_suggestions(buffer):
         q = cur_arg.lower()
         if cmd == "set" and parts[1].lower() == "debug":
             return tso_rank_entity_suggestions("rawset", cur_arg, prefix_head, needs_more=True)
+        if cmd == "remote":
+            return [
+                {"insert": prefix_head + k, "label": k, "desc": d, "badge": "[KEY]", "needs_more": False, "auto_accept": False}
+                for k, d in TSO_REMOTE_ACTIONS
+                if not q or q in k or q in d.lower()
+            ]
         if cmd in ("set", "timer", "media"):
             pref_d = {"timer"} if cmd == "timer" else ({"media_player"} if cmd == "media" else None)
             ent = resolve_entity_arg(parts[1], preferred_domains=pref_d)
@@ -11475,6 +12642,7 @@ def execute_tso_command(stdscr, cmd_line, state, _macro_depth=0):
             f"set debug <id> <state> | rawset  : {L('Raw REST debug state override', 'Rå REST debug state-overstyring')}",
             f"timer <id> <on|pause|cancel|change> [10m] : {L('Control timer.* directly', 'Styr timer.* direkte')}",
             f"media <id> <play|pause|next|vol|source>   : {L('Control media_player.* directly', 'Styr media_player.* direkte')}",
+            f"remote <id> [up|ok|back|home|vol_up|pwr]  : {L('Open Media Remote / send remote key', 'Åpne Mediefjernkontroll / send tast')}",
             f"lock <id>  |  unlock <id>        : {L('Lock / unlock physical lock.* door locks', 'Lås / lås opp fysiske lock.* dørlåser')}",
             f"readonly <on|off|toggle> | ro    : {L('Toggle local Read-Only write protection', 'Slå på/av lokal Read-Only skrivebeskyttelse')}",
             f"on / off / toggle <entity_id>    : {L('Turn on, off, or toggle entity', 'Slå på, av eller bytt tilstand')}",
@@ -12202,6 +13370,33 @@ def execute_tso_command(stdscr, cmd_line, state, _macro_depth=0):
         if not ent or not ent["entity_id"].startswith("media_player."):
             return False, L(f"Media player not found: {args[0]}", f"Fant ikke mediespiller: {args[0]}")
         return tso_smart_set(ent, args[1:])
+
+    if cmd == "remote":
+        if not args:
+            return False, L("Usage: remote <media_or_remote_id> [key|cmd]", "Bruk: remote <media_eller_remote_id> [tast|kommando]")
+        ent = resolve_entity_arg(args[0], preferred_domains={"media_player", "remote"})
+        if not ent:
+            return False, L(f"Entity not found: {args[0]}", f"Fant ikke entitet: {args[0]}")
+        eid = ent["entity_id"]
+        if len(args) == 1:
+            if stdscr is None:
+                return True, L(f"Media Remote ready for {eid}", f"Mediefjernkontroll klar for {eid}")
+            msg = media_remote_popup(stdscr, eid, state=state)
+            return True, msg or L(f"Closed remote for {eid}", f"Lukket fjernkontroll for {eid}")
+        raw_k = args[1].strip().lower()
+        alias_map = {
+            "select": "ok", "enter": "ok", "center": "ok",
+            "menu": "back", "return": "back",
+            "top_menu": "home", "play_pause": "play_pause", "play": "play_pause",
+            "volume_up": "vol_up", "vol+": "vol_up", "v+": "vol_up",
+            "volume_down": "vol_down", "vol-": "vol_down", "v-": "vol_down",
+            "pwr": "power", "wake": "power_on", "wakeup": "power_on", "sleep": "power_off", "suspend": "power_off",
+        }
+        mapped = alias_map.get(raw_k, raw_k)
+        known_keys = {k for k, _ in TSO_REMOTE_ACTIONS} | {"play_pause", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9"}
+        if mapped in known_keys:
+            return send_remote_action(eid, mapped)
+        return send_remote_action(eid, "custom", custom_cmd=" ".join(args[1:]))
 
     if cmd == "dim":
         if len(args) < 2:
@@ -14762,6 +15957,7 @@ def main(stdscr, force_setup=False, start_page_override=None, cli_profile=None, 
     cfg_loaded = load_config()
     load_wallboards()
     load_macros()
+    load_remotes()
     if cli_lang:
         set_language(cli_lang, save=False)
     if cli_profile:
@@ -14941,6 +16137,7 @@ def main(stdscr, force_setup=False, start_page_override=None, cli_profile=None, 
 
     try:
         while not state["quit"]:
+            sync_external_file_changes(stdscr=stdscr, state=state)
             if watch_pending_beep:
                 watch_pending_beep = False
                 try:
@@ -15104,12 +16301,15 @@ def main(stdscr, force_setup=False, start_page_override=None, cli_profile=None, 
                     if hb_kind == "wall_tile" and wall_meta:
                         state["wall_selected"] = hb_val
                         if right_clk:
-                            wallboard_edit_tile_dialog(stdscr, wall_meta[0], hb_val)
+                            sync_external_file_changes(stdscr=stdscr, state=state, force=True)
+                            cur_b, _, _ = get_active_wallboard(favorites_list)
+                            wallboard_edit_tile_dialog(stdscr, cur_b, hb_val)
                         else:
                             execute_wallboard_tile_action(stdscr, state, wall_meta[0], hb_val, trigger="click")
                         _FORCE_FULL_REPAINT = True
                         continue
                     if hb_kind == "wall_tab":
+                        sync_external_file_changes(stdscr=stdscr, state=state, force=True)
                         boards = wallboards_data.get("boards", [])
                         if 0 <= hb_val < len(boards):
                             wallboards_data["active_board"] = hb_val
@@ -15118,8 +16318,10 @@ def main(stdscr, force_setup=False, start_page_override=None, cli_profile=None, 
                             _FORCE_FULL_REPAINT = True
                         continue
                     if hb_kind == "wall_btn" and wall_meta:
+                        sync_external_file_changes(stdscr=stdscr, state=state, force=True)
+                        cur_b, _, _ = get_active_wallboard(favorites_list)
                         if hb_val == "edit":
-                            wallboard_edit_tile_dialog(stdscr, wall_meta[0], state["wall_selected"])
+                            wallboard_edit_tile_dialog(stdscr, cur_b, state["wall_selected"])
                         elif hb_val == "boards":
                             wallboard_manage_boards_dialog(stdscr, state, favorites_list)
                         elif hb_val == "kiosk":
@@ -15559,21 +16761,26 @@ def main(stdscr, force_setup=False, start_page_override=None, cli_profile=None, 
                 elif key == 27 and state.get("wall_kiosk"):
                     state["wall_kiosk"] = False
                 elif key == ord("["):
+                    sync_external_file_changes(stdscr=stdscr, state=state, force=True)
                     boards = wallboards_data.get("boards", [])
                     if boards:
                         wallboards_data["active_board"] = (wallboards_data.get("active_board", 0) - 1) % len(boards)
                         state["wall_selected"] = 0
                         save_wallboards()
                 elif key == ord("]"):
+                    sync_external_file_changes(stdscr=stdscr, state=state, force=True)
                     boards = wallboards_data.get("boards", [])
                     if boards:
                         wallboards_data["active_board"] = (wallboards_data.get("active_board", 0) + 1) % len(boards)
                         state["wall_selected"] = 0
                         save_wallboards()
                 elif key == ord("e") and board_cur is not None:
-                    wallboard_edit_tile_dialog(stdscr, board_cur, state["wall_selected"])
+                    sync_external_file_changes(stdscr=stdscr, state=state, force=True)
+                    cur_b, _, _ = get_active_wallboard(favorites_list)
+                    wallboard_edit_tile_dialog(stdscr, cur_b, state["wall_selected"])
                     _FORCE_FULL_REPAINT = True
                 elif key == ord("b"):
+                    sync_external_file_changes(stdscr=stdscr, state=state, force=True)
                     wallboard_manage_boards_dialog(stdscr, state, favorites_list)
                     _FORCE_FULL_REPAINT = True
                 elif key == curses.KEY_LEFT and total_tiles:
@@ -15821,12 +17028,13 @@ def main(stdscr, force_setup=False, start_page_override=None, cli_profile=None, 
             elif key == curses.KEY_F1:
                 state["view_mode"] = "favorites" if state["view_mode"] == "domain" else ("search" if state["view_mode"] == "favorites" else "domain")
                 state["selected_entity_index"], state["details_scroll"] = 0, 0
+                config["last_view_mode"] = state["view_mode"]
+                save_config()
 
             config["last_view_mode"] = state["view_mode"]
     finally:
         _SCREEN_REDRAW_CB = None
         stop_websocket()
-        save_config()
 
 
 def parse_args():
