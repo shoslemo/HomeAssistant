@@ -34,7 +34,7 @@ except ImportError:
 # HOME ASSISTANT PYTHON. 80'S RETRO & IBM 3270 MAINFRAME INTERFACE
 # // SONDRE HOSLEMO \\
 
-APP_VERSION = "3.0.1"
+APP_VERSION = "3.1.0"
 
 DEFAULT_HA_URL = ""
 DEFAULT_TOKEN = ""
@@ -220,9 +220,19 @@ LOG_LINES_OPTIONS = (3, 5, 8)
 HISTORY_HOURS_OPTIONS = (6, 24, 72)
 INSP_DATA_MODES = ("table", "json", "history")
 AUTO_LOCK_OPTIONS = (0, 5, 15, 30)
-WALLBOARD_GRID_PRESETS = ("2x1", "2x2", "3x2", "3x3", "4x2", "4x3")
+STATUS_BG_OPACITY_OPTIONS = (25, 40, 55, 75)
+WALLBOARD_GRID_PRESETS = ("2x1", "2x2", "3x2", "3x3", "4x2", "4x3", "4x4", "5x4", "6x4", "6x5", "6x6")
 WALLBOARD_TILE_MODES = ("single", "sparkline", "multi", "aggregate", "todo", "calendar", "macro")
 WALLBOARD_AGG_OPS = ("sum", "avg", "min", "max")
+WALLBOARD_ITEM_STYLES = ("compact", "big", "sparkline", "bar", "badge")
+WALLBOARD_TILE_ACTIONS = ("auto", "popup", "toggle", "entity", "toggle_all", "macro", "inspector", "none")
+WALLBOARD_BOARD_CLICK_MODES = ("popup", "toggle")
+# Kun taster uten konflikt med globale eller Wallboard-egne hurtigtaster (kun aktive på Wallboard)
+WALLBOARD_HOTKEY_CHOICES = (
+    "1", "2", "3", "4", "5", "6", "7", "8", "9", "0",
+    "a", "c", "d", "j", "k", "s", "v", "z",
+    "F", "G", "H", "I", "J", "M", "N", "O", "P", "S", "V", "X", "Y", "Z",
+)
 CALENDAR_CACHE_TTL = 60.0
 
 UI_REFRESH_MS = 250
@@ -297,6 +307,7 @@ config = {
     "start_read_only": False,
     "read_only_pin_hash": "",
     "auto_lock_minutes": 0,
+    "status_bg_opacity": 40,
     "ha_config_path": "",
 }
 
@@ -360,8 +371,58 @@ ws_generation = 0
 ws_lock = threading.Lock()
 
 menu_hitboxes = []
+ui_hitboxes = []  # [(y1, x1, y2, x2, kind, payload)]
 applied_theme_name = None
+applied_theme_bg = curses.COLOR_BLACK
 config_had_language = False
+
+# Global bakgrunns-opptegning (så popuper og nedtrekksmenyer aldri etterlater spøkelsesrammer)
+_SCREEN_REDRAW_CB = None
+_FORCE_FULL_REPAINT = True
+
+
+def clear_ui_hitboxes():
+    ui_hitboxes.clear()
+
+
+def register_hitbox(y1, x1, y2, x2, kind, payload=None):
+    ui_hitboxes.append((y1, x1, y2, x2, kind, payload))
+
+
+def find_hitbox(my, mx):
+    # Nyeste / øverste element vinner
+    for y1, x1, y2, x2, kind, payload in reversed(ui_hitboxes):
+        if y1 <= my <= y2 and x1 <= mx <= x2:
+            return kind, payload
+    return None, None
+
+
+def is_mouse_scroll_up(bstate):
+    return bool(bstate & getattr(curses, "BUTTON4_PRESSED", 0x10000))
+
+
+def is_mouse_scroll_down(bstate):
+    return bool(bstate & getattr(curses, "BUTTON5_PRESSED", 0x200000))
+
+
+def is_mouse_right_click(bstate):
+    m = getattr(curses, "BUTTON3_CLICKED", 0) | getattr(curses, "BUTTON3_PRESSED", 0)
+    return bool(bstate & m)
+
+
+def is_mouse_left_click(bstate):
+    m = getattr(curses, "BUTTON1_CLICKED", 0) | getattr(curses, "BUTTON1_PRESSED", 0) | getattr(curses, "BUTTON1_DOUBLE_CLICKED", 0)
+    return bool(bstate & m)
+
+
+def redraw_background(stdscr=None, refresh=False):
+    if _SCREEN_REDRAW_CB is not None:
+        try:
+            _SCREEN_REDRAW_CB()
+            if refresh and stdscr is not None:
+                stdscr.refresh()
+        except curses.error:
+            pass
 
 
 # =========================
@@ -421,6 +482,8 @@ def safe_addstr(win, y, x, text, attr=0):
     if max_len <= 0:
         return
     try:
+        if (attr & curses.A_COLOR) == 0:
+            attr |= curses.color_pair(1)
         win.addstr(y, x, str(text)[:max_len], attr)
     except curses.error:
         pass
@@ -780,6 +843,13 @@ def load_config():
                             config["auto_lock_minutes"] = m
                     except ValueError:
                         pass
+                elif k == "status_bg_opacity":
+                    try:
+                        op = int(v)
+                        if op in STATUS_BG_OPACITY_OPTIONS:
+                            config["status_bg_opacity"] = op
+                    except ValueError:
+                        pass
                 elif k == "ha_config_path":
                     config["ha_config_path"] = os.path.expanduser(v) if v else ""
 
@@ -840,6 +910,7 @@ def save_config():
             f.write(f"start_read_only={'true' if config['start_read_only'] else 'false'}\n")
             f.write(f"read_only_pin_hash={config['read_only_pin_hash']}\n")
             f.write(f"auto_lock_minutes={config['auto_lock_minutes']}\n")
+            f.write(f"status_bg_opacity={config['status_bg_opacity']}\n")
             f.write(f"ha_config_path={config.get('ha_config_path', '')}\n")
         try:
             os.chmod(CONFIG_PATH, 0o600)
@@ -2177,13 +2248,15 @@ def resolve_color(color_val, fallback):
 
 
 def apply_theme(stdscr, theme_name, force=False):
-    global applied_theme_name
+    global applied_theme_name, applied_theme_bg
     if theme_name not in THEMES:
         theme_name = DEFAULT_THEME
     if not force and applied_theme_name == theme_name:
         return
     t = THEMES[theme_name]
     bg = resolve_color(t["bg"], t.get("bg_fallback", curses.COLOR_BLACK))
+    if bg == curses.COLOR_BLACK and getattr(curses, "COLORS", 0) >= 256:
+        bg = 16  # Unngår macOS Terminal.app ANSI-0 vs orig_pair-fargeforskjell
     fg = resolve_color(t["fg"], t.get("fg_fallback", curses.COLOR_WHITE))
     accent = resolve_color(t["accent"], t.get("accent_fallback", curses.COLOR_YELLOW))
     sel_fg = resolve_color(t["sel_fg"], t.get("sel_fg_fallback", curses.COLOR_BLACK))
@@ -2218,7 +2291,316 @@ def apply_theme(stdscr, theme_name, force=False):
         curses.init_pair(8, curses.COLOR_MAGENTA, bg)
         curses.init_pair(9, curses.COLOR_BLACK, curses.COLOR_YELLOW)
     stdscr.bkgd(" ", curses.color_pair(1))
+    _tint_pair_cache.clear()
     applied_theme_name = theme_name
+    applied_theme_bg = bg
+
+
+# =========================
+# DYNAMISK STATUS-BAKGRUNN, DIMMER-GRADERING & RGB-TONE (256-FARGER)
+# =========================
+_tint_pair_cache = {}  # (fg_256, bg_256) -> pair_id
+
+
+def get_tint_color_pair(fg_col, bg_col):
+    """Tildeler/gjenbruker et curses-fargepar (20..220) for status- og dimmer-bakgrunn."""
+    max_pairs = getattr(curses, "COLOR_PAIRS", 0)
+    if getattr(curses, "COLORS", 0) < 256 or max_pairs < 30:
+        return curses.color_pair(1)
+    key = (int(fg_col), int(bg_col))
+    pid = _tint_pair_cache.get(key)
+    if pid is not None:
+        return curses.color_pair(pid)
+    next_id = 20 + len(_tint_pair_cache)
+    if next_id >= min(220, max_pairs - 2):
+        return curses.color_pair(1)
+    try:
+        curses.init_pair(next_id, key[0], key[1])
+        _tint_pair_cache[key] = next_id
+        return curses.color_pair(next_id)
+    except curses.error:
+        return curses.color_pair(1)
+
+
+def _rgb_to_xterm256_tint(r, g, b, brightness_frac=1.0, light_theme=False):
+    """Konverterer RGB + lysstyrke (0.0-1.0) til en dus, lesbar 256-fargers bakgrunnstone."""
+    frac = max(0.12, min(1.0, float(brightness_frac)))
+    if light_theme:
+        # Pastell-tone for lyse temaer (nivå 3..5 i 6x6x6-kuben)
+        cr = 5 - int(round((1.0 - r / 255.0) * 2.0 * frac))
+        cg = 5 - int(round((1.0 - g / 255.0) * 2.0 * frac))
+        cb = 5 - int(round((1.0 - b / 255.0) * 2.0 * frac))
+        cr, cg, cb = max(3, min(5, cr)), max(3, min(5, cg)), max(3, min(5, cb))
+        return 16 + 36 * cr + 6 * cg + cb, 16
+    # Mørke temaer: skaler inn i nivå 0..3 (maks 3 så hvit tekst alltid er knivskarp)
+    scale = 1.0 + 2.0 * frac  # 1.24 .. 3.0
+    max_ch = max(r, g, b, 1)
+    cr = int(round((r / max_ch) * scale * (0.45 + 0.55 * frac)))
+    cg = int(round((g / max_ch) * scale * (0.45 + 0.55 * frac)))
+    cb = int(round((b / max_ch) * scale * (0.45 + 0.55 * frac)))
+    cr, cg, cb = max(0, min(3, cr)), max(0, min(3, cg)), max(0, min(3, cb))
+    if cr == 0 and cg == 0 and cb == 0:
+        # Minst nivå 1 på dominerende kanal
+        if r >= g and r >= b:
+            cr = 1
+        elif g >= r and g >= b:
+            cg = 1
+        else:
+            cb = 1
+    bg_256 = 16 + 36 * cr + 6 * cg + cb
+    # Lys tekst på mørke toner; mørk tekst hvis veldig lys tone
+    luma = cr * 0.3 + cg * 0.59 + cb * 0.11
+    fg_256 = 16 if luma >= 2.55 else 231
+    return bg_256, fg_256
+
+
+def get_entity_status_bg(entity):
+    """Returnerer (bg_256, fg_256) for statusrelatert bakgrunn, eller None for normal temabakgrunn."""
+    if not entity or getattr(curses, "COLORS", 0) < 256:
+        return None
+    eid = entity.get("entity_id", "")
+    dom = eid.split(".")[0] if "." in eid else ""
+    st = str(entity.get("state", "")).strip().lower()
+    attrs = entity.get("attributes") or {}
+    light_theme = config.get("theme") == "VT220 Papir (Lys)"
+
+    def _pair(dark_bg, light_bg, dark_fg=231, light_fg=16):
+        return (light_bg, light_fg) if light_theme else (dark_bg, dark_fg)
+
+    # 1. Feil / utilgjengelig / alarm
+    if st in ("unavailable", "unknown", "error", "problem", "triggered", "alarm", "jammed"):
+        return _pair(52, 224)
+
+    # 2. Lys med dimmer-gradering + RGB-fargetone
+    if dom == "light":
+        if st != "on":
+            return None
+        b_raw = attrs.get("brightness")
+        frac = max(0.05, min(1.0, float(b_raw) / 255.0)) if b_raw is not None else 1.0
+        rgb = attrs.get("rgb_color") or attrs.get("rgbw_color")
+        if isinstance(rgb, (list, tuple)) and len(rgb) >= 3:
+            try:
+                r, g, b = int(rgb[0]), int(rgb[1]), int(rgb[2])
+                if max(r, g, b) - min(r, g, b) >= 28:
+                    return _rgb_to_xterm256_tint(r, g, b, brightness_frac=frac, light_theme=light_theme)
+            except (ValueError, TypeError):
+                pass
+        # 4-trinns varm gull/amber dimmer-gradering
+        if light_theme:
+            if frac <= 0.25:
+                return (254, 16)
+            if frac <= 0.50:
+                return (230, 16)
+            if frac <= 0.75:
+                return (229, 16)
+            return (222, 16)
+        if frac <= 0.25:
+            return (235, 223)  # Veldig dus nattlys-glød
+        if frac <= 0.50:
+            return (58, 230)   # Dus mørk rav
+        if frac <= 0.75:
+            return (94, 231)   # Varm middels rav
+        return (136, 16)       # Klar varm gull (sort tekst for skarp kontrast)
+
+    # 3. Klima
+    if dom == "climate":
+        hvac_act = str(attrs.get("hvac_action") or "").lower()
+        if hvac_act == "heating" or st == "heat":
+            return _pair(52, 224)
+        if hvac_act == "cooling" or st == "cool":
+            return _pair(24, 195)
+        if st in ("auto", "heat_cool", "dry", "fan_only"):
+            return _pair(23, 194)
+        return None
+
+    # 4. Timer
+    if dom == "timer":
+        if st == "active":
+            return _pair(58, 229)
+        if st == "paused":
+            return _pair(24, 195)
+        return None
+
+    # 5. Lås
+    if dom == "lock":
+        if st == "locked":
+            return _pair(17, 195)
+        if st in ("unlocked", "unlocking", "locking"):
+            return _pair(58, 229)
+        return None
+
+    # 6. Media Player
+    if dom == "media_player":
+        if st == "playing":
+            return _pair(22, 194)
+        if st in ("paused", "buffering"):
+            return _pair(58, 229)
+        return None
+
+    # 7. Binary sensor (sikkerhet vs åpning/bevegelse)
+    if dom == "binary_sensor":
+        if st != "on":
+            return None
+        dc = str(attrs.get("device_class") or "").lower()
+        if dc in ("smoke", "gas", "moisture", "problem", "tamper", "safety", "heat", "cold"):
+            return _pair(52, 224)
+        if dc in ("door", "window", "garage_door", "opening", "motion", "occupancy", "presence"):
+            return _pair(58, 229)
+        return _pair(22, 194)
+
+    # 8. Batteri-sensor med lavt nivå
+    if dom == "sensor" and str(attrs.get("device_class") or "").lower() == "battery":
+        try:
+            bv = float(st)
+            if bv <= 15:
+                return _pair(52, 224)
+            if bv <= 30:
+                return _pair(58, 229)
+        except (ValueError, TypeError):
+            pass
+        return None
+
+    # 9. Generelle aktive tilstander (brytere, cover, fan, input_boolean, osv.)
+    if st in ("on", "open", "opening", "home", "active", "cleaning"):
+        return _pair(22, 194)
+    return None
+
+
+def get_numeric_threshold_bg(val, tile):
+    """Returnerer (bg_256, fg_256) basert på egendefinerte grenseverdier (thresh_warn / thresh_alert) på en rute."""
+    if val is None or not tile or getattr(curses, "COLORS", 0) < 256:
+        return None
+    tw = tile.get("thresh_warn")
+    ta = tile.get("thresh_alert")
+    low_green = bool(tile.get("thresh_low_green", False))
+    if tw is None and ta is None and not low_green:
+        return None
+    try:
+        v = float(val)
+    except (ValueError, TypeError):
+        return None
+    light_theme = config.get("theme") == "VT220 Papir (Lys)"
+    if ta is not None and v >= float(ta):
+        return (224, 16) if light_theme else (52, 231)
+    if tw is not None and v >= float(tw):
+        return (229, 16) if light_theme else (58, 231)
+    if low_green:
+        return (194, 16) if light_theme else (22, 231)
+    return None
+
+
+_FADE_COLOR_BOOST = {
+    22: (28, 34),    # Grønn
+    23: (29, 36),    # Teal
+    24: (31, 38),    # Blågrønn / kjøling
+    17: (20, 26),    # Mørkeblå / låst
+    52: (88, 124),   # Rød / alarm / varme
+    58: (100, 136),  # Rav / advarsel / pauset
+    94: (130, 136),  # Varm rav
+    136: (172, 178), # Gull
+    235: (58, 94),   # Svak nattlys-glød
+}
+
+
+def _boost_tint_color(col_256, level=1):
+    """Løfter en mørk 256-farge ett eller to hakk for bedre synlighet i fadet raster-modus."""
+    if level <= 0:
+        return col_256
+    if col_256 in _FADE_COLOR_BOOST:
+        return _FADE_COLOR_BOOST[col_256][min(level, 2) - 1]
+    # For dynamiske RGB-toner i 6x6x6-kuben (16..231): løft lett én kanal-steg
+    if 16 <= col_256 <= 231:
+        idx = col_256 - 16
+        cr, cg, cb = idx // 36, (idx % 36) // 6, idx % 6
+        if cr > 0:
+            cr = min(5, cr + level)
+        if cg > 0:
+            cg = min(5, cg + level)
+        if cb > 0:
+            cb = min(5, cb + level)
+        return 16 + 36 * cr + 6 * cg + cb
+    return col_256
+
+
+def _get_dimmer_fraction(entity):
+    """Returnerer lysstyrke 0.0–1.0 hvis entiteten er et aktivt dimmbart lys, ellers None."""
+    if not entity:
+        return None
+    eid = entity.get("entity_id", "")
+    if not eid.startswith("light.") or str(entity.get("state", "")).lower() != "on":
+        return None
+    attrs = entity.get("attributes") or {}
+    if attrs.get("brightness") is not None:
+        try:
+            return max(0.05, min(1.0, float(attrs["brightness"]) / 255.0))
+        except (ValueError, TypeError):
+            return None
+    return None
+
+
+def _resolve_fade_char_and_color(bg_256, entity=None):
+    """Returnerer (raster_tegn, fg_256) for 'fade'-modus.
+    Dimmere styres utelukkende av egen lysstyrke; øvrige statusruter bruker config['status_bg_opacity']."""
+    dim_frac = _get_dimmer_fraction(entity)
+    if dim_frac is not None:
+        # Dimmer-gradering: uavhengig av status_bg_opacity!
+        if dim_frac <= 0.25:
+            return "░", _boost_tint_color(bg_256, 1)
+        if dim_frac <= 0.50:
+            return "░", _boost_tint_color(bg_256, 1)
+        if dim_frac <= 0.75:
+            return "▒", _boost_tint_color(bg_256, 1)
+        return "▒", _boost_tint_color(bg_256, 1)
+    op = int(config.get("status_bg_opacity", 40) or 40)
+    if op <= 25:
+        return "░", bg_256
+    if op <= 40:
+        return "░", _boost_tint_color(bg_256, 1)
+    if op <= 55:
+        return "▒", bg_256
+    return "▒", _boost_tint_color(bg_256, 1)
+
+
+def fill_tile_status_bg(stdscr, y1, x1, y2, x2, tint, style="fade", entity=None):
+    """Fyller ruten med valgt status-bakgrunnsstil: 'fade' (retro ░/▒-raster), 'bar' (diskret stripe), eller 'solid' (heldekkende).
+    Returnerer text_bg_attr (None hvis normal skarp tekstfarge på temabakgrunn skal brukes)."""
+    if not tint:
+        return None
+    bg_256, fg_256 = tint
+    span = max(1, (x2 - x1) - 1)
+    if style == "solid":
+        t_attr = get_tint_color_pair(fg_256, bg_256)
+        fill_line = " " * span
+        for fy in range(y1 + 1, y2):
+            safe_addstr(stdscr, fy, x1 + 1, fill_line, t_attr)
+        return t_attr
+    if style == "bar":
+        # Diskret farget glød-stripe langs venstre kant inne i ruten
+        bar_attr = get_tint_color_pair(_boost_tint_color(bg_256, 1), applied_theme_bg) | curses.A_BOLD
+        for fy in range(y1 + 1, y2):
+            safe_addstr(stdscr, fy, x1 + 1, "▌", bar_attr)
+        return None
+    # Standard: 'fade' – luftig retro CRT-raster (░/▒) med valgbar styrke (dimmere styres av lysstyrke)
+    ch, col_fg = _resolve_fade_char_and_color(bg_256, entity=entity)
+    fade_attr = get_tint_color_pair(col_fg, applied_theme_bg)
+    fade_line = ch * span
+    for fy in range(y1 + 1, y2):
+        safe_addstr(stdscr, fy, x1 + 1, fade_line, fade_attr)
+    return None
+
+
+def resolve_tile_status_bg_enabled(board, tile, item=None):
+    """Avgjør om status-bakgrunn skal brukes for et board/rute/underentitet."""
+    board_on = bool(board.get("status_bg", False)) if board else False
+    t_set = str((tile or {}).get("status_bg") or "auto").lower()
+    tile_on = True if t_set == "on" else (False if t_set == "off" else board_on)
+    if item is not None:
+        i_set = str(item.get("status_bg") or "auto").lower()
+        if i_set == "on":
+            return True
+        if i_set == "off":
+            return False
+    return tile_on
 
 
 def run_retro_boot_sequence(stdscr):
@@ -2414,10 +2796,12 @@ def draw_hotkey_bar(stdscr, row, hotkeys):
     for key_str, desc in hotkeys:
         if x + len(key_str) + 1 >= w - 1:
             break
+        start_x = x
         safe_addstr(stdscr, row, x, key_str, key_attr)
         x += len(key_str)
         safe_addstr(stdscr, row, x, f" {desc} ", lbl_attr)
         x += len(desc) + 2
+        register_hitbox(row, start_x, row, min(w - 2, x - 2), "footer_key", key_str)
         if x >= w - 2:
             break
 
@@ -2481,7 +2865,7 @@ def draw_footer(stdscr, ha_ok, current_page, view_mode="", extra_info=""):
             ("b", "Boards"),
             ("Space", "Toggle"),
             ("+/-", L("Adjust", "Juster")),
-            ("Enter", L("Inspector", "Inspektør")),
+            ("Enter", L("Control", "Kontroll")),
             ("n", "To-Do"),
             ("m", L("Menu", "Meny")),
             ("q", L("Quit", "Avsl")),
@@ -2936,6 +3320,22 @@ def draw_main_panels(
     max_details_scroll = draw_details_panel(
         stdscr, top, bottom, x_details, col_details, current_entity, active_panel, details_scroll
     )
+    if current_entity and bottom - top >= 5 and col_details >= 24:
+        fav_s = "★" if current_entity["entity_id"] in favorites_list else "☆"
+        d_btns = [
+            ("toggle", L("[Toggle]", "[Veksle]")),
+            ("control", L("[Control]", "[Kontroll]")),
+            ("inspector", L("[Insp]", "[Insp]")),
+            ("fav", f"[{fav_s}]"),
+        ]
+        bx = x_details + 2
+        by = bottom - 1
+        max_bx = x_details + col_details - 1
+        for bid, blbl in d_btns:
+            if bx + len(blbl) <= max_bx:
+                safe_addstr(stdscr, by, bx, blbl, curses.color_pair(9) | curses.A_BOLD)
+                register_hitbox(by, bx, by, bx + len(blbl) - 1, "console_btn", bid)
+                bx += len(blbl) + 1
 
     layout = {
         "top": top,
@@ -4223,6 +4623,7 @@ def draw_sysmon_page(stdscr, state, watch_h=0):
             ln = f" {nm[: max(4, iw - len(st_s) - 2)]}".ljust(max(1, iw - len(st_s))) + st_s
             attr = (curses.color_pair(2) | curses.A_BOLD) if (cur_i == idx0 and p0_act) else (curses.color_pair(6) if cur_i != idx0 else curses.color_pair(3))
             safe_addstr(stdscr, r, 1, ln[:iw].ljust(iw), attr)
+            register_hitbox(r, 1, r, mid_x - 1, "sysmon_item", (0, cur_i))
 
     # --- 1: BATTERIER & VARSLER ---
     p1_act = (not menu_active) and sf == 1
@@ -4257,6 +4658,7 @@ def draw_sysmon_page(stdscr, state, watch_h=0):
                 base_a = curses.color_pair(6) | curses.A_BOLD
             attr = (curses.color_pair(2) | curses.A_BOLD) if (cur_i == idx1 and p1_act) else (curses.color_pair(3) if cur_i == idx1 else base_a)
             safe_addstr(stdscr, r, mid_x + 2, ln[:iw1].ljust(iw1), attr)
+            register_hitbox(r, mid_x + 2, r, w - 2, "sysmon_item", (1, cur_i))
 
     # --- 2: DOMENE-STATISTIKK ---
     p2_act = (not menu_active) and sf == 2
@@ -4277,6 +4679,7 @@ def draw_sysmon_page(stdscr, state, watch_h=0):
             ln = f" {dom[:15]:<15} {cnt:>4} {'█' * blen}"
             attr = (curses.color_pair(2) | curses.A_BOLD) if (cur_i == idx2 and p2_act) else (curses.color_pair(3) if cur_i == idx2 else curses.color_pair(7))
             safe_addstr(stdscr, r, 1, ln[:iw2].ljust(iw2), attr)
+            register_hitbox(r, 1, r, mid_x - 1, "sysmon_item", (2, cur_i))
 
     # --- 3: HA SYSTEMKONTROLL ---
     p3_act = (not menu_active) and sf == 3
@@ -4299,6 +4702,7 @@ def draw_sysmon_page(stdscr, state, watch_h=0):
         else:
             attr = curses.color_pair(1)
         safe_addstr(stdscr, r, mid_x + 2, ln[:iw3].ljust(iw3), attr)
+        register_hitbox(r, mid_x + 2, r, w - 2, "sysmon_item", (3, cur_i))
     if state["sysmon_feedback"] and bottom - 1 > mid_y + 2:
         safe_addstr(stdscr, bottom - 1, mid_x + 2, f"{L('Reply', 'Svar')}: {state['sysmon_feedback']}"[:iw3].ljust(iw3), curses.color_pair(5) | curses.A_BOLD)
 
@@ -4364,18 +4768,101 @@ def execute_sysmon_enter(stdscr, state, sdata, extra):
 # =========================
 def parse_grid_dims(grid_str):
     try:
-        c, r = str(grid_str).lower().split("x", 1)
-        return max(1, min(4, int(c))), max(1, min(4, int(r)))
+        c, r = str(grid_str).lower().strip().split("x", 1)
+        return max(1, min(8, int(c))), max(1, min(6, int(r)))
     except Exception:
         return 3, 3
+
+
+def normalize_tile_items(tile):
+    """Sikrer at tile['items'] (med individuell visning per underentitet) og tile['entities'] alltid er synkronisert."""
+    raw_items = tile.get("items")
+    raw_ents = tile.get("entities") or []
+    items = []
+    if isinstance(raw_items, list) and raw_items:
+        seen = set()
+        for it in raw_items:
+            if isinstance(it, dict) and it.get("entity_id"):
+                eid = str(it["entity_id"]).strip()
+                if eid and eid not in seen:
+                    seen.add(eid)
+                    st = it.get("style", "compact")
+                    if st not in WALLBOARD_ITEM_STYLES:
+                        st = "compact"
+                    sb = str(it.get("status_bg") or "auto").lower()
+                    if sb not in ("auto", "on", "off"):
+                        sb = "auto"
+                    items.append({
+                        "entity_id": eid,
+                        "label": str(it.get("label") or ""),
+                        "style": st,
+                        "status_bg": sb,
+                    })
+        # Ta med evt. ekstra entiteter lagt direkte i entities[]
+        for eid in raw_ents:
+            eid_s = str(eid).strip()
+            if eid_s and eid_s not in seen:
+                seen.add(eid_s)
+                items.append({"entity_id": eid_s, "label": "", "style": "compact", "status_bg": "auto"})
+    else:
+        seen = set()
+        for eid in raw_ents:
+            eid_s = str(eid).strip()
+            if eid_s and eid_s not in seen:
+                seen.add(eid_s)
+                items.append({"entity_id": eid_s, "label": "", "style": "compact", "status_bg": "auto"})
+    tile["items"] = items
+    tile["entities"] = [it["entity_id"] for it in items]
+    return items
+
+
+def sync_tile_entities(tile):
+    """Synkroniserer tile['entities'] fra tile['items']."""
+    items = tile.setdefault("items", [])
+    tile["entities"] = [it["entity_id"] for it in items if isinstance(it, dict) and it.get("entity_id")]
+    return tile["entities"]
+
+
+def get_board_hotkey_map(board):
+    """Beregner streng 1-til-1 hurtigtast-mapping ({tast: tile_idx}) for et Wallboard.
+    Manuelle hurtigtaster har prioritet; 'auto' på rute 1–9 fyller kun ledige tall 1–9."""
+    tiles, _, _ = normalize_board_tiles(board)
+    key_to_idx = {}
+    idx_to_key = {}
+    # Pass 1: Manuelle hurtigtaster (strengt unike)
+    for idx, tile in enumerate(tiles):
+        hk = str(tile.get("hotkey") or "auto")
+        if hk not in ("auto", "none") and hk in WALLBOARD_HOTKEY_CHOICES and hk not in key_to_idx:
+            key_to_idx[hk] = idx
+            idx_to_key[idx] = hk
+    # Pass 2: Auto-tildeling 1–9 for de 9 første rutene hvis tasten ikke er opptatt
+    for idx, tile in enumerate(tiles[:9]):
+        hk = str(tile.get("hotkey") or "auto")
+        if hk == "auto":
+            auto_k = str(idx + 1)
+            if auto_k not in key_to_idx:
+                key_to_idx[auto_k] = idx
+                idx_to_key[idx] = auto_k
+    return key_to_idx, idx_to_key
 
 
 def normalize_board_tiles(board):
     cols, rows = parse_grid_dims(board.get("grid", "3x3"))
     needed = cols * rows
+    if board.get("click_mode") not in WALLBOARD_BOARD_CLICK_MODES:
+        board["click_mode"] = "popup"
+    board.setdefault("status_bg", False)
+    if board.get("status_bg_style") not in ("fade", "bar", "solid"):
+        board["status_bg_style"] = "fade"
     tiles = board.setdefault("tiles", [])
     while len(tiles) < needed:
-        tiles.append({"title": "", "mode": "single", "entities": [], "show_meta": True})
+        tiles.append({"title": "", "mode": "single", "entities": [], "items": [], "show_meta": True, "hotkey": "auto", "action": "auto", "status_bg": "auto"})
+    for t in tiles[:needed]:
+        t.setdefault("show_meta", True)
+        t.setdefault("hotkey", "auto")
+        t.setdefault("action", "auto")
+        t.setdefault("status_bg", "auto")
+        normalize_tile_items(t)
     return tiles[:needed], cols, rows
 
 
@@ -4464,6 +4951,7 @@ def pick_entity_popup(stdscr, title=None, domain_filter=None):
             selected = max(0, min(selected, len(matches) - 1)) if matches else 0
 
             h, w = stdscr.getmaxyx()
+            redraw_background()
             width = max(54, min(w - 6, 92))
             height = max(12, min(h - 4, 22))
             x = max(0, (w - width) // 2)
@@ -4518,6 +5006,22 @@ def pick_entity_popup(stdscr, title=None, domain_filter=None):
                     selected = max(0, selected - 1)
                 elif ch == curses.KEY_DOWN and matches:
                     selected = min(len(matches) - 1, selected + 1)
+                elif ch == curses.KEY_MOUSE:
+                    try:
+                        _, mx, my, _, bstate = curses.getmouse()
+                        if is_mouse_scroll_up(bstate) and matches:
+                            selected = max(0, selected - 1)
+                        elif is_mouse_scroll_down(bstate) and matches:
+                            selected = min(len(matches) - 1, selected + 1)
+                        elif is_mouse_left_click(bstate):
+                            if not (x <= mx < x + width and y <= my < y + height):
+                                return None
+                            if list_y <= my < list_y + vis_rows and matches:
+                                c_idx = start + (my - list_y)
+                                if 0 <= c_idx < len(matches):
+                                    return matches[c_idx]["entity_id"]
+                    except curses.error:
+                        pass
                 elif ch == curses.KEY_PPAGE and matches:
                     selected = max(0, selected - vis_rows)
                 elif ch == curses.KEY_NPAGE and matches:
@@ -4568,64 +5072,473 @@ def compute_aggregate_tile(resolved, agg_op="sum"):
     }
 
 
-def wallboard_edit_tile_dialog(stdscr, board, tile_idx):
-    """Rediger innhold, tittel, visningstype og entiteter/makro i én Wallboard-rute."""
+def get_item_style_label(style):
+    return {
+        "compact": L("Compact (name + state)", "Kompakt (navn + status)"),
+        "big": L("Big digits (ASCII)", "Store tall (ASCII)"),
+        "sparkline": L("Sparkline (value + graph)", "Sparkline (verdi + graf)"),
+        "bar": L("Progress bar ([████░░] %)", "Fremdriftslinje ([████░░] %)"),
+        "badge": L("Status badge ([ STATE ])", "Statusmerke ([ STATUS ])"),
+    }.get(style, style)
+
+
+def get_tile_action_label(action, tile=None):
+    base = {
+        "auto": L("Auto (follow board/entity)", "Auto (følg board/entitet)"),
+        "popup": L("Open Control Popup", "Åpne kontroll-popup"),
+        "toggle": L("Direct Toggle (on/off)", "Direkte toggle (på/av)"),
+        "entity": L("Control specific sub-entity", "Styr valgt underentitet"),
+        "toggle_all": L("Toggle all controllable in tile", "Toggle alle styrbare i ruten"),
+        "macro": L("Run TSO Macro", "Kjør TSO-makro"),
+        "inspector": L("Open in IBM 3270 Inspector", "Åpne i IBM 3270 Inspektør"),
+        "none": L("None (display only)", "Ingen (kun visning)"),
+    }.get(action, action)
+    if tile and action == "entity" and tile.get("action_entity"):
+        return f"{base} ({tile['action_entity']})"
+    if tile and action == "macro" and tile.get("action_macro"):
+        return f"{base} (:{tile['action_macro']})"
+    return base
+
+
+def wallboard_edit_multi_items_dialog(stdscr, tile, tile_idx):
+    """Oversiktlig liste-editor for underentiteter i en Multi-entitet-rute (stil, navn, rekkefølge)."""
+    items = normalize_tile_items(tile)
+    selected_row = 0
+    while True:
+        rows = []
+        row_ids = []
+        for i, it in enumerate(items):
+            eid = it["entity_id"]
+            st_tag = it.get("style", "compact").upper()[:5]
+            lbl_txt = it.get("label") or ""
+            with entities_lock:
+                ent = entity_by_id.get(eid)
+            fn = lbl_txt or (str(ent.get("attributes", {}).get("friendly_name", eid)) if ent else eid)
+            cur_st = f"[{ent.get('state', '?')}]" if ent else "[?]"
+            rows.append(f"{i + 1}. [{st_tag:<5}] {fn[:24]} ({eid}) {cur_st} ▸")
+            row_ids.append(("item", i))
+        rows.append(L("+ Add sub-entity...", "+ Legg til underentitet..."))
+        row_ids.append(("add", -1))
+        rows.append(L("Done (back to tile)", "Ferdig (tilbake til rute)"))
+        row_ids.append(("done", -1))
+
+        init_idx = max(0, min(selected_row, len(rows) - 1))
+        ch = list_popup(
+            stdscr,
+            f"{L('Sub-entities in Tile', 'Underentiteter i rute')} [{tile_idx + 1}] ({len(items)}/12)",
+            rows,
+            initial_index=init_idx,
+        )
+        if not ch or ch not in rows:
+            sync_tile_entities(tile)
+            save_wallboards()
+            return
+        selected_row = rows.index(ch)
+        kind, idx = row_ids[selected_row]
+        if kind == "done":
+            sync_tile_entities(tile)
+            save_wallboards()
+            return
+        if kind == "add":
+            if len(items) >= 12:
+                list_popup(stdscr, L("Limit reached", "Grense nådd"), [L("Maximum 12 sub-entities per tile.", "Maks 12 underentiteter per rute.")])
+                continue
+            picked = pick_entity_popup(stdscr, f"{L('Add sub-entity to tile', 'Legg til underentitet i rute')} [{tile_idx + 1}]")
+            if picked:
+                if not any(x["entity_id"] == picked for x in items):
+                    items.append({"entity_id": picked, "label": "", "style": "compact"})
+                    sync_tile_entities(tile)
+                    save_wallboards()
+                    selected_row = len(items) - 1
+            continue
+        if kind == "item" and 0 <= idx < len(items):
+            sub_act = "style"
+            while True:
+                it = items[idx]
+                st_cur = it.get("style", "compact")
+                lbl_cur = it.get("label") or L("(auto from entity)", "(auto fra entitet)")
+                sb_cur = str(it.get("status_bg") or "auto")
+                sb_lbl = {"auto": L("Auto (follow tile)", "Auto (følg rute)"), "on": L("On", "På"), "off": L("Off", "Av")}.get(sb_cur, sb_cur)
+                sub_pairs = [
+                    ("style", f"{L('Display style ', 'Visningsstil  ')}: {get_item_style_label(st_cur)} ▸"),
+                    ("label", f"{L('Custom label  ', 'Egendef. navn ')}: {lbl_cur}"),
+                    ("status_bg", f"{L('Status bg     ', 'Status-bakgr. ')}: {sb_lbl} ▸"),
+                ]
+                if idx > 0:
+                    sub_pairs.append(("up", L("Move up ↑", "Flytt opp ↑")))
+                if idx < len(items) - 1:
+                    sub_pairs.append(("down", L("Move down ↓", "Flytt ned ↓")))
+                sub_pairs.append(("remove", L("Remove from tile", "Fjern fra ruten")))
+                sub_pairs.append(("back", L("Back to list", "Tilbake til listen")))
+
+                s_ids = [aid for aid, _ in sub_pairs]
+                s_init = s_ids.index(sub_act) if sub_act in s_ids else 0
+                sch = list_popup(
+                    stdscr,
+                    f"{L('Sub-entity', 'Underentitet')} #{idx + 1}: {it['entity_id']}",
+                    [lbl for _, lbl in sub_pairs],
+                    initial_index=s_init,
+                    allow_lr=True,
+                )
+                lr_d = 0
+                if isinstance(sch, tuple) and len(sch) == 2 and sch[0] in ("__LEFT__", "__RIGHT__"):
+                    lr_d = -1 if sch[0] == "__LEFT__" else 1
+                    sch = sch[1]
+                sact = dict((lbl, aid) for aid, lbl in sub_pairs).get(sch)
+                if not sact or sact == "back":
+                    break
+                sub_act = sact
+                if sact == "style":
+                    if lr_d != 0:
+                        si = WALLBOARD_ITEM_STYLES.index(st_cur) if st_cur in WALLBOARD_ITEM_STYLES else 0
+                        it["style"] = WALLBOARD_ITEM_STYLES[(si + lr_d) % len(WALLBOARD_ITEM_STYLES)]
+                        save_wallboards()
+                    else:
+                        s_opts = [(s, get_item_style_label(s)) for s in WALLBOARD_ITEM_STYLES]
+                        new_s = pick_setting_option(stdscr, L("Select sub-entity style", "Velg visningsstil for underentitet"), s_opts, st_cur)
+                        if new_s:
+                            it["style"] = new_s
+                            save_wallboards()
+                elif sact == "label" and lr_d == 0:
+                    nv = input_popup(stdscr, L("Sub-entity Label", "Navn på underentitet"), L("Custom label (empty = auto):", "Egendefinert navn (tomt = auto):"), initial_value=it.get("label", ""), max_len=32)
+                    if nv is not None:
+                        it["label"] = nv
+                        save_wallboards()
+                elif sact == "status_bg":
+                    sb_opts = ("auto", "on", "off")
+                    if lr_d != 0:
+                        si = sb_opts.index(sb_cur) if sb_cur in sb_opts else 0
+                        it["status_bg"] = sb_opts[(si + lr_d) % len(sb_opts)]
+                        save_wallboards()
+                    else:
+                        picked_sb = pick_setting_option(
+                            stdscr,
+                            L("Sub-entity Status Background", "Status-bakgrunn for underentitet"),
+                            [("auto", L("Auto (follow tile/board)", "Auto (følg rute/board)")), ("on", L("On (tint by state/dimmer/RGB)", "På (tone etter status/dimmer/RGB)")), ("off", L("Off (theme background)", "Av (temabakgrunn)"))],
+                            sb_cur,
+                        )
+                        if picked_sb:
+                            it["status_bg"] = picked_sb
+                            save_wallboards()
+                elif sact == "up" and idx > 0 and lr_d == 0:
+                    items[idx - 1], items[idx] = items[idx], items[idx - 1]
+                    idx -= 1
+                    selected_row = idx
+                    sync_tile_entities(tile)
+                    save_wallboards()
+                elif sact == "down" and idx < len(items) - 1 and lr_d == 0:
+                    items[idx + 1], items[idx] = items[idx], items[idx + 1]
+                    idx += 1
+                    selected_row = idx
+                    sync_tile_entities(tile)
+                    save_wallboards()
+                elif sact == "remove" and lr_d == 0:
+                    items.pop(idx)
+                    sync_tile_entities(tile)
+                    save_wallboards()
+                    selected_row = max(0, min(idx, len(items)))
+                    break
+
+
+def wallboard_pick_hotkey_dialog(stdscr, board, tile_idx):
+    """Velg unik hurtigtast for en Wallboard-rute (kun aktive inne på Wallboard, uten konflikter)."""
     tiles, _, _ = normalize_board_tiles(board)
     tile = tiles[tile_idx]
+    cur_hk = str(tile.get("hotkey") or "auto")
+    key_to_idx, _ = get_board_hotkey_map(board)
+
+    auto_desc = (
+        L(f"Auto (uses [{tile_idx + 1}] if free)", f"Auto (bruker [{tile_idx + 1}] hvis ledig)")
+        if tile_idx < 9
+        else L("Auto (no key for tile > 9)", "Auto (ingen tast for rute > 9)")
+    )
+    opts = [
+        ("auto", auto_desc),
+        ("none", L("None (no hotkey)", "Ingen (deaktiver hurtigtast)")),
+    ]
+    for k in WALLBOARD_HOTKEY_CHOICES:
+        owner = key_to_idx.get(k)
+        if owner is not None and owner != tile_idx:
+            opts.append((k, f"[{k}]  ({L(f'in use by tile #{owner + 1}', f'i bruk av rute #{owner + 1}')})"))
+        else:
+            opts.append((k, f"[{k}]"))
+
+    chosen = pick_setting_option(
+        stdscr,
+        f"{L('Wallboard Hotkey – Tile', 'Wallboard-hurtigtast – Rute')} [{tile_idx + 1}]",
+        opts,
+        cur_hk,
+    )
+    if chosen is None:
+        return
+    if chosen in ("auto", "none"):
+        tile["hotkey"] = chosen
+        save_wallboards()
+        return
+
+    owner = key_to_idx.get(chosen)
+    if owner is not None and owner != tile_idx:
+        yes_lbl = L(f"YES – move [{chosen}] from tile #{owner + 1} to tile #{tile_idx + 1}", f"JA – flytt [{chosen}] fra rute #{owner + 1} til rute #{tile_idx + 1}")
+        ans = list_popup(
+            stdscr,
+            L(f"Hotkey [{chosen}] already in use", f"Hurtigtast [{chosen}] er allerede i bruk"),
+            [L("Cancel (keep current)", "Avbryt (behold nåværende)"), yes_lbl],
+        )
+        if ans != yes_lbl:
+            return
+        tiles[owner]["hotkey"] = "none"
+    tile["hotkey"] = chosen
+    save_wallboards()
+
+
+def wallboard_edit_thresholds_dialog(stdscr, tile, tile_idx):
+    """Konfigurer grenseverdier for statusfarge på numeriske / aggregat-ruter (f.eks. effekt, temperatur)."""
+    sel_a = "warn"
+    while True:
+        tw = tile.get("thresh_warn")
+        ta = tile.get("thresh_alert")
+        lg = bool(tile.get("thresh_low_green", False))
+        tw_s = f"≥ {tw:g}" if tw is not None else L("(not set)", "(ikke satt)")
+        ta_s = f"≥ {ta:g}" if ta is not None else L("(not set)", "(ikke satt)")
+        lg_s = L("On (green when < Warn)", "På (grønn når < Advarsel)") if lg else L("Off (normal bg)", "Av (normal bakgrunn)")
+        pairs = [
+            ("warn", f"{L('Yellow / Warn ', 'Gul / Advarsel')}: {tw_s}"),
+            ("alert", f"{L('Red / Alert   ', 'Rød / Alarm   ')}: {ta_s}"),
+            ("low_green", f"{L('Green below   ', 'Grønn under   ')}: {lg_s}"),
+            ("clear", L("Clear all thresholds (disable)", "Nullstill alle grenseverdier (deaktiver)")),
+            ("done", L("Done (back to tile)", "Ferdig (tilbake til rute)")),
+        ]
+        ids = [aid for aid, _ in pairs]
+        init_i = ids.index(sel_a) if sel_a in ids else 0
+        ch = list_popup(stdscr, f"{L('Color Thresholds – Tile', 'Grenseverdier for farge – Rute')} [{tile_idx + 1}]", [lbl for _, lbl in pairs], initial_index=init_i)
+        act = dict((lbl, aid) for aid, lbl in pairs).get(ch)
+        if not act or act == "done":
+            save_wallboards()
+            return
+        sel_a = act
+        if act == "warn":
+            v = input_popup(stdscr, L("Warn Threshold (Yellow/Amber)", "Advarsel-grense (Gul/Rav)"), L("Numeric value (empty = remove):", "Tallverdi (tomt = fjern):"), initial_value=("" if tw is None else f"{tw:g}"), max_len=16)
+            if v is not None:
+                if not v.strip():
+                    tile.pop("thresh_warn", None)
+                else:
+                    try:
+                        tile["thresh_warn"] = float(v.replace(",", "."))
+                    except ValueError:
+                        pass
+                save_wallboards()
+        elif act == "alert":
+            v = input_popup(stdscr, L("Alert Threshold (Red)", "Alarm-grense (Rød)"), L("Numeric value (empty = remove):", "Tallverdi (tomt = fjern):"), initial_value=("" if ta is None else f"{ta:g}"), max_len=16)
+            if v is not None:
+                if not v.strip():
+                    tile.pop("thresh_alert", None)
+                else:
+                    try:
+                        tile["thresh_alert"] = float(v.replace(",", "."))
+                    except ValueError:
+                        pass
+                save_wallboards()
+        elif act == "low_green":
+            tile["thresh_low_green"] = not lg
+            save_wallboards()
+        elif act == "clear":
+            tile.pop("thresh_warn", None)
+            tile.pop("thresh_alert", None)
+            tile["thresh_low_green"] = False
+            save_wallboards()
+
+
+def wallboard_edit_tile_dialog(stdscr, board, tile_idx):
+    """Rediger innhold, tittel, visningstype, underentiteter, handling, hurtigtast og plassering i én Wallboard-rute."""
+    tiles, _, _ = normalize_board_tiles(board)
+    tile = tiles[tile_idx]
+    selected_act = "mode"
     while True:
         mode_labels = {
             "single": L("Single (Big digits / status + details)", "Enkel (Store tall / status + detaljer)"),
             "sparkline": L("Chart (Big value + history sparkline)", "Graf (Stort tall + historikk-sparkline)"),
-            "multi": L("Multi-entity (2–6 entities in one tile)", "Multi-entitet (2–6 entiteter i én rute)"),
+            "multi": L("Multi-entity (up to 12 sub-entities w/ custom styles)", "Multi-entitet (opptil 12 underentiteter m/ egen visning)"),
             "aggregate": L("Aggregate (Live Sum/Avg/Min/Max of entities)", "Aggregat (Live Sum/Snitt/Min/Maks av entiteter)"),
             "todo": L("To-Do list (open items from todo.*)", "To-Do-liste (åpne punkter fra todo.*)"),
             "calendar": L("Calendar (upcoming events from calendar.*)", "Kalender (kommende hendelser fra calendar.*)"),
             "macro": L("TSO Macro button (run multi-step command)", "TSO Makro-knapp (kjør flertrinns-kommando)"),
         }
-        ents = tile.setdefault("entities", [])
+        agg_labels = {
+            "sum": L("SUM (Total of entities)", "SUM (Totalt av entiteter)"),
+            "avg": L("AVG (Average)", "SNITT (Gjennomsnitt)"),
+            "min": L("MIN (Lowest value)", "MIN (Laveste verdi)"),
+            "max": L("MAX (Highest value)", "MAKS (Høyeste verdi)"),
+        }
+        items = normalize_tile_items(tile)
+        ents = tile["entities"]
         cur_mode = tile.get("mode", "single")
         cur_title = tile.get("title") or L("(auto from entity)", "(auto fra entitet)")
         meta_lbl = L("On", "På") if tile.get("show_meta", True) else L("Off", "Av")
+        _, idx_to_key = get_board_hotkey_map(board)
+        eff_hk = idx_to_key.get(tile_idx)
+        raw_hk = str(tile.get("hotkey") or "auto")
+        if raw_hk == "auto":
+            hk_disp = f"Auto ([{eff_hk}])" if eff_hk else L("Auto (none)", "Auto (ingen)")
+        elif raw_hk == "none":
+            hk_disp = L("None", "Ingen")
+        else:
+            hk_disp = f"[{raw_hk}]"
+        cur_action = tile.get("action", "auto")
+        cur_sbg = str(tile.get("status_bg") or "auto")
+        sbg_lbl = {"auto": L("Follow board", "Følg board"), "on": L("On (status/dimmer/RGB)", "På (status/dimmer/RGB)"), "off": L("Off", "Av")}.get(cur_sbg, cur_sbg)
+        tw_v, ta_v = tile.get("thresh_warn"), tile.get("thresh_alert")
+        if tw_v is not None or ta_v is not None or tile.get("thresh_low_green"):
+            tp = []
+            if tw_v is not None:
+                tp.append(f"{L('Warn', 'Gul')}≥{tw_v:g}")
+            if ta_v is not None:
+                tp.append(f"{L('Red', 'Rød')}≥{ta_v:g}")
+            if tile.get("thresh_low_green"):
+                tp.append(L("Low=Green", "Lav=Grønn"))
+            thresh_lbl = ", ".join(tp)
+        else:
+            thresh_lbl = L("Off (optional)", "Av (valgfri)")
+
         pairs = [
-            ("mode", f"{L('Display type  ', 'Visningstype  ')}: {mode_labels.get(cur_mode, cur_mode)}"),
+            ("mode", f"{L('Display type  ', 'Visningstype  ')}: {mode_labels.get(cur_mode, cur_mode)} ▸"),
             ("title", f"{L('Tile title    ', 'Rute-tittel   ')}: {cur_title}"),
             ("meta", f"{L('Extra info    ', 'Ekstra info   ')}: {meta_lbl} ({L('area / changed / climate / media', 'område / endret / klima / media')})"),
+            ("status_bg", f"{L('Status bg     ', 'Status-bakgr. ')}: {sbg_lbl} ▸"),
         ]
+        if cur_mode in ("single", "sparkline", "aggregate"):
+            pairs.append(("thresholds", f"{L('Thresholds    ', 'Grenseverdier ')}: {thresh_lbl} ▸"))
         if cur_mode == "aggregate":
-            op_lbl = {"sum": "SUM", "avg": L("AVG", "SNITT"), "min": "MIN", "max": L("MAX", "MAKS")}.get(tile.get("agg_op", "sum"), "SUM")
-            pairs.append(("agg_op", f"{L('Calculation   ', 'Beregning     ')}: {op_lbl}"))
+            op_short = {"sum": "SUM", "avg": L("AVG", "SNITT"), "min": "MIN", "max": L("MAX", "MAKS")}.get(tile.get("agg_op", "sum"), "SUM")
+            pairs.append(("agg_op", f"{L('Calculation   ', 'Beregning     ')}: {op_short} ▸"))
         if cur_mode == "macro":
             m_cur = tile.get("macro") or L("(none selected)", "(ingen valgt)")
-            pairs.append(("pick_macro", f"{L('Select Macro  ', 'Velg makro    ')}: :{m_cur}"))
+            pairs.append(("pick_macro", f"{L('Select Macro  ', 'Velg makro    ')}: :{m_cur} ▸"))
+        elif cur_mode == "multi":
+            pairs.append(("multi_items", f"{L('Sub-entities  ', 'Underentiteter')}: {len(items)} {L('configured', 'valgt')} ▸"))
+        elif cur_mode == "todo":
+            td_cur = ents[0] if (ents and ents[0].startswith("todo.")) else L("(none selected)", "(ingen valgt)")
+            pairs.append(("add", f"{L('To-Do list    ', 'To-Do-liste   ')}: {td_cur} ▸"))
+        elif cur_mode == "calendar":
+            cal_cur = ents[0] if (ents and ents[0].startswith("calendar.")) else L("(none selected)", "(ingen valgt)")
+            pairs.append(("add", f"{L('Calendar      ', 'Kalender      ')}: {cal_cur} ▸"))
         else:
-            pairs.append(("add", L(f"Pick / add entity ({len(ents)} selected)", f"Velg / legg til entitet ({len(ents)} valgt)")))
-        if ents:
-            pairs.append(("rm", f"{L('Remove entity', 'Fjern entitet')} ({', '.join(ents[:2])}{'...' if len(ents) > 2 else ''})"))
-            pairs.append(("clear", L("Clear tile (remove all entities)", "Tøm rute (fjern alle entiteter)")))
+            pairs.append(("add", f"{L(f'Pick / add entity ({len(ents)} selected)', f'Velg / legg til entitet ({len(ents)} valgt)')} ▸"))
+
+        pairs.append(("action", f"{L('Press action  ', 'Trykk-handling')}: {get_tile_action_label(cur_action, tile)} ▸"))
+        pairs.append(("hotkey", f"{L('Hotkey        ', 'Hurtigtast    ')}: {hk_disp} ▸"))
+        if len(tiles) > 1:
+            pairs.append(("swap", L("Swap position with another tile... ▸", "Bytt plass med en annen rute... ▸")))
+        if ents and cur_mode != "multi":
+            pairs.append(("rm", f"{L('Remove entity', 'Fjern entitet')} ({', '.join(ents[:2])}{'...' if len(ents) > 2 else ''}) ▸"))
+        if ents or tile.get("macro") or tile.get("title"):
+            pairs.append(("clear", L("Clear tile (reset contents)", "Tøm rute (nullstill innhold)")))
         pairs.append(("done", L("Done (save)", "Ferdig (lagre)")))
 
-        ch = list_popup(stdscr, f"{L('Edit Wallboard Tile', 'Rediger Wallboard-rute')} [{tile_idx + 1}]", [lbl for _, lbl in pairs])
+        act_ids = [aid for aid, _ in pairs]
+        init_idx = act_ids.index(selected_act) if selected_act in act_ids else 0
+        ch = list_popup(
+            stdscr,
+            f"{L('Edit Wallboard Tile', 'Rediger Wallboard-rute')} [{tile_idx + 1}]",
+            [lbl for _, lbl in pairs],
+            initial_index=init_idx,
+            allow_lr=True,
+        )
+        lr_dir = 0
+        if isinstance(ch, tuple) and len(ch) == 2 and ch[0] in ("__LEFT__", "__RIGHT__"):
+            lr_dir = -1 if ch[0] == "__LEFT__" else 1
+            ch = ch[1]
         act = dict((lbl, aid) for aid, lbl in pairs).get(ch)
         if not act or act == "done":
             save_wallboards()
             return
+        selected_act = act
+
         if act == "mode":
-            tile["mode"] = cycle_option(cur_mode, WALLBOARD_TILE_MODES)
-            if tile["mode"] == "todo" and (not ents or not ents[0].startswith("todo.")):
-                picked = pick_entity_popup(stdscr, L("Select To-Do list for tile", "Velg To-Do-liste for ruten"), domain_filter="todo")
-                if picked:
-                    tile["entities"] = [picked]
-            elif tile["mode"] == "calendar" and (not ents or not ents[0].startswith("calendar.")):
-                picked = pick_entity_popup(stdscr, L("Select Calendar for tile", "Velg kalender for ruten"), domain_filter="calendar")
-                if picked:
-                    tile["entities"] = [picked]
-            elif tile["mode"] == "aggregate" and not tile.get("agg_op"):
-                tile["agg_op"] = "sum"
-            save_wallboards()
+            if lr_dir != 0:
+                idx_m = WALLBOARD_TILE_MODES.index(cur_mode) if cur_mode in WALLBOARD_TILE_MODES else 0
+                new_mode = WALLBOARD_TILE_MODES[(idx_m + lr_dir) % len(WALLBOARD_TILE_MODES)]
+            else:
+                mode_opts = [(m, mode_labels[m]) for m in WALLBOARD_TILE_MODES]
+                new_mode = pick_setting_option(
+                    stdscr,
+                    L("Select Display Type", "Velg visningstype"),
+                    mode_opts,
+                    cur_mode,
+                )
+            if new_mode and new_mode != cur_mode:
+                tile["mode"] = new_mode
+                if new_mode == "aggregate" and not tile.get("agg_op"):
+                    tile["agg_op"] = "sum"
+                save_wallboards()
         elif act == "agg_op":
-            tile["agg_op"] = cycle_option(tile.get("agg_op", "sum"), WALLBOARD_AGG_OPS)
-            save_wallboards()
-        elif act == "pick_macro":
+            cur_op = tile.get("agg_op", "sum")
+            if lr_dir != 0:
+                idx_o = WALLBOARD_AGG_OPS.index(cur_op) if cur_op in WALLBOARD_AGG_OPS else 0
+                new_op = WALLBOARD_AGG_OPS[(idx_o + lr_dir) % len(WALLBOARD_AGG_OPS)]
+            else:
+                op_opts = [(op, agg_labels[op]) for op in WALLBOARD_AGG_OPS]
+                new_op = pick_setting_option(
+                    stdscr,
+                    L("Select Aggregate Calculation", "Velg aggregat-beregning"),
+                    op_opts,
+                    cur_op,
+                )
+            if new_op:
+                tile["agg_op"] = new_op
+                save_wallboards()
+        elif act == "multi_items" and lr_dir == 0:
+            wallboard_edit_multi_items_dialog(stdscr, tile, tile_idx)
+        elif act == "action":
+            if cur_mode == "multi":
+                avail_acts = ("auto", "popup", "entity", "toggle_all", "macro", "inspector", "none")
+            else:
+                avail_acts = ("auto", "popup", "toggle", "macro", "inspector", "none")
+            if lr_dir != 0:
+                ai = avail_acts.index(cur_action) if cur_action in avail_acts else 0
+                new_act = avail_acts[(ai + lr_dir) % len(avail_acts)]
+            else:
+                act_opts = [(a, get_tile_action_label(a)) for a in avail_acts]
+                new_act = pick_setting_option(
+                    stdscr,
+                    L("Select Tile Press Action", "Velg handling ved trykk på rute"),
+                    act_opts,
+                    cur_action,
+                )
+            if new_act:
+                tile["action"] = new_act
+                if new_act == "entity" and lr_dir == 0:
+                    if ents:
+                        picked_e = list_popup(stdscr, L("Select target sub-entity", "Velg mål-underentitet"), list(ents))
+                        if picked_e:
+                            tile["action_entity"] = picked_e
+                    else:
+                        picked_e = pick_entity_popup(stdscr, L("Select target entity for action", "Velg entitet for handling"))
+                        if picked_e:
+                            tile["action_entity"] = picked_e
+                elif new_act == "macro" and lr_dir == 0:
+                    mnames = sorted(macros_data.keys())
+                    if not mnames:
+                        list_popup(stdscr, L("No Macros", "Ingen makroer"), [L("Create macros first via Tools → TSO Macros or :macro add", "Opprett makroer først via Verktøy → TSO-makroer eller :macro add")])
+                    else:
+                        pick = list_popup(stdscr, L("Select TSO Macro for action", "Velg TSO-makro for handling"), [f":{m}  →  {macros_data[m][:34]}" for m in mnames])
+                        if pick:
+                            tile["action_macro"] = pick.split()[0].lstrip(":")
+                save_wallboards()
+        elif act == "hotkey" and lr_dir == 0:
+            wallboard_pick_hotkey_dialog(stdscr, board, tile_idx)
+        elif act == "swap" and lr_dir == 0:
+            swap_opts = []
+            for si, st_obj in enumerate(tiles):
+                if si == tile_idx:
+                    continue
+                st_nm = st_obj.get("title") or (st_obj.get("entities") or [L("(empty)", "(tom)")])[0]
+                swap_opts.append((si, f"#{si + 1}  {st_nm[:34]}"))
+            target_idx = pick_setting_option(stdscr, L(f"Swap Tile #{tile_idx + 1} with...", f"Bytt rute #{tile_idx + 1} med..."), swap_opts, -1)
+            if target_idx is not None and 0 <= target_idx < len(tiles):
+                board["tiles"][tile_idx], board["tiles"][target_idx] = board["tiles"][target_idx], board["tiles"][tile_idx]
+                save_wallboards()
+                return
+        elif act == "pick_macro" and lr_dir == 0:
             mnames = sorted(macros_data.keys())
             if not mnames:
                 list_popup(stdscr, L("No Macros", "Ingen makroer"), [L("Create macros first via Tools → TSO Macros or :macro add", "Opprett makroer først via Verktøy → TSO-makroer eller :macro add")])
@@ -4634,7 +5547,7 @@ def wallboard_edit_tile_dialog(stdscr, board, tile_idx):
                 if pick:
                     tile["macro"] = pick.split()[0].lstrip(":")
                     save_wallboards()
-        elif act == "title":
+        elif act == "title" and lr_dir == 0:
             v = input_popup(stdscr, L("Tile Title", "Rute-tittel"), L("Custom title (empty = auto):", "Egendefinert tittel (tomt = auto):"), initial_value=tile.get("title", ""), max_len=40)
             if v is not None:
                 tile["title"] = v
@@ -4642,42 +5555,113 @@ def wallboard_edit_tile_dialog(stdscr, board, tile_idx):
         elif act == "meta":
             tile["show_meta"] = not tile.get("show_meta", True)
             save_wallboards()
-        elif act == "add":
+        elif act == "status_bg":
+            sb_opts = ("auto", "on", "off")
+            if lr_dir != 0:
+                si = sb_opts.index(cur_sbg) if cur_sbg in sb_opts else 0
+                tile["status_bg"] = sb_opts[(si + lr_dir) % len(sb_opts)]
+                save_wallboards()
+            else:
+                picked_sb = pick_setting_option(
+                    stdscr,
+                    L("Tile Status Background", "Status-bakgrunn for rute"),
+                    [
+                        ("auto", L("Follow board setting", "Følg board-innstilling")),
+                        ("on", L("On (tint by status, dimmer & RGB)", "På (fargetone etter status, dimmer & RGB)")),
+                        ("off", L("Off (standard theme background)", "Av (standard temabakgrunn)")),
+                    ],
+                    cur_sbg,
+                )
+                if picked_sb:
+                    tile["status_bg"] = picked_sb
+                    save_wallboards()
+        elif act == "thresholds" and lr_dir == 0:
+            wallboard_edit_thresholds_dialog(stdscr, tile, tile_idx)
+        elif act == "add" and lr_dir == 0:
             dom_f = "todo" if tile.get("mode") == "todo" else ("calendar" if tile.get("mode") == "calendar" else None)
-            picked = pick_entity_popup(stdscr, f"{L('Select entity for tile', 'Velg entitet for rute')} [{tile_idx + 1}]", domain_filter=dom_f)
+            if dom_f == "todo":
+                p_title = L("Select To-Do list for tile", "Velg To-Do-liste for ruten")
+            elif dom_f == "calendar":
+                p_title = L("Select Calendar for tile", "Velg kalender for ruten")
+            else:
+                p_title = f"{L('Select entity for tile', 'Velg entitet for rute')} [{tile_idx + 1}]"
+            picked = pick_entity_popup(stdscr, p_title, domain_filter=dom_f)
             if picked:
                 if tile.get("mode") in ("multi", "aggregate"):
-                    lim = 12 if tile.get("mode") == "aggregate" else 6
-                    if picked not in ents:
-                        ents.append(picked)
-                        if len(ents) > lim:
-                            ents[:] = ents[:lim]
+                    lim = 12
+                    if not any(x["entity_id"] == picked for x in items):
+                        items.append({"entity_id": picked, "label": "", "style": "compact"})
+                        if len(items) > lim:
+                            items[:] = items[:lim]
+                        sync_tile_entities(tile)
                 else:
-                    tile["entities"] = [picked]
+                    tile["items"] = [{"entity_id": picked, "label": "", "style": "compact"}]
+                    sync_tile_entities(tile)
                     if picked.startswith("todo."):
                         tile["mode"] = "todo"
                     elif picked.startswith("calendar."):
                         tile["mode"] = "calendar"
                 save_wallboards()
-        elif act == "rm":
+        elif act == "rm" and lr_dir == 0:
             rm = list_popup(stdscr, L("Remove entity from tile", "Fjern entitet fra rute"), list(ents))
-            if rm and rm in ents:
-                ents.remove(rm)
+            if rm:
+                tile["items"] = [x for x in items if x["entity_id"] != rm]
+                sync_tile_entities(tile)
                 save_wallboards()
-        elif act == "clear":
+        elif act == "clear" and lr_dir == 0:
+            tile["items"] = []
             tile["entities"] = []
             tile["title"] = ""
             tile["macro"] = ""
+            tile["action"] = "auto"
+            tile["action_entity"] = ""
+            tile["action_macro"] = ""
             save_wallboards()
 
 
+def _pick_wallboard_grid(stdscr, title, current_grid="3x3"):
+    tw = L("tiles", "ruter")
+    opts = [(g, f"{g}  ({parse_grid_dims(g)[0] * parse_grid_dims(g)[1]} {tw})") for g in WALLBOARD_GRID_PRESETS]
+    opts.append(("__custom__", L("Custom (Cols x Rows, up to 8x6 = 48)... ", "Egendefinert (Kol x Rad, opptil 8x6 = 48)...")))
+    picked = pick_setting_option(stdscr, title, opts, current_grid if current_grid in WALLBOARD_GRID_PRESETS else "__custom__")
+    if not picked:
+        return None
+    if picked == "__custom__":
+        raw = input_popup(
+            stdscr,
+            L("Custom Wallboard Grid", "Egendefinert Wallboard-rutenett"),
+            L("Enter cols x rows (e.g. 6x4, 8x3, 6x6 – max 8x6):", "Skriv kolonner x rader (f.eks. 6x4, 8x3, 6x6 – maks 8x6):"),
+            initial_value=current_grid,
+            max_len=10,
+        )
+        if not raw or "x" not in raw.lower():
+            return None
+        c, r = parse_grid_dims(raw)
+        return f"{c}x{r}"
+    return picked
+
+
 def wallboard_manage_boards_dialog(stdscr, state, favorites_list):
-    """Administrer flere Wallboards: bytt, opprett nytt, endre rutenett, gi nytt navn, slett."""
+    """Administrer flere Wallboards: bytt, opprett nytt, endre rutenett (opptil 36+), klikk-modus, dupliser, slett."""
     board, b_idx, boards = get_active_wallboard(favorites_list)
+    cm_cur = board.get("click_mode", "popup")
+    cm_lbl = L("Open Control Popup", "Åpne kontroll-popup") if cm_cur == "popup" else L("Direct Toggle", "Direkte toggle")
+    sbg_b_lbl = L("On (status / dimmer / RGB)", "På (status / dimmer / RGB)") if board.get("status_bg", False) else L("Off", "Av")
+    sbg_st = board.get("status_bg_style", "fade")
+    sbg_st_lbl = {
+        "fade": L("Faded raster (░)", "Fadet raster (░)"),
+        "bar": L("Left accent bar (▌)", "Venstre fargestripe (▌)"),
+        "solid": L("Solid fill", "Heldekkende"),
+    }.get(sbg_st, sbg_st)
     pairs = [
-        ("switch", L(f"Switch Wallboard ({len(boards)} total)", f"Bytt Wallboard ({len(boards)} stk)")),
-        ("grid", L(f"Change current grid ({board.get('grid', '3x3')})", f"Endre rutenett nåværende ({board.get('grid', '3x3')})")),
+        ("switch", L(f"Switch Wallboard ({len(boards)} total) ▸", f"Bytt Wallboard ({len(boards)} stk) ▸")),
+        ("grid", L(f"Change grid ({board.get('grid', '3x3')} = {parse_grid_dims(board.get('grid', '3x3'))[0]*parse_grid_dims(board.get('grid', '3x3'))[1]} tiles) ▸", f"Endre rutenett ({board.get('grid', '3x3')} = {parse_grid_dims(board.get('grid', '3x3'))[0]*parse_grid_dims(board.get('grid', '3x3'))[1]} ruter) ▸")),
+        ("click_mode", f"{L('Default Enter/Click ', 'Standard Enter/Klikk')}: {cm_lbl} ▸"),
+        ("status_bg", f"{L('Status background   ', 'Status-bakgrunn     ')}: {sbg_b_lbl}"),
+        ("status_bg_style", f"{L('Background style    ', 'Bakgrunnsstil       ')}: {sbg_st_lbl} ▸"),
+        ("status_bg_opacity", f"{L('Status opacity/fade ', 'Status-gjennomsikt. ')}: {config.get('status_bg_opacity', 40)}% ▸"),
         ("rename", L(f"Rename ('{board.get('name', 'Board')}')", f"Gi nytt navn ('{board.get('name', 'Board')}')")),
+        ("duplicate", L("Duplicate current Wallboard", "Dupliser nåværende Wallboard")),
         ("autofill", L("Auto-fill tiles from favorites", "Fyll ruter automatisk fra favoritter")),
         ("create", L("+ Create new Wallboard...", "+ Opprett nytt Wallboard...")),
     ]
@@ -4696,38 +5680,86 @@ def wallboard_manage_boards_dialog(stdscr, state, favorites_list):
             state["wall_selected"] = 0
             save_wallboards()
     elif act == "grid":
-        cur_g = board.get("grid", "3x3")
-        tw = L("tiles", "ruter")
-        g_opts = [f"{'● ' if g == cur_g else '  '}{g} ({parse_grid_dims(g)[0] * parse_grid_dims(g)[1]} {tw})" for g in WALLBOARD_GRID_PRESETS]
-        init_i = WALLBOARD_GRID_PRESETS.index(cur_g) if cur_g in WALLBOARD_GRID_PRESETS else 3
-        pick = list_popup(stdscr, L("Select grid size (cols x rows)", "Velg antall ruter (kolonner x rader)"), g_opts, initial_index=init_i)
-        if pick:
-            board["grid"] = pick[2:].split()[0]
+        new_g = _pick_wallboard_grid(stdscr, L("Select grid size (cols x rows)", "Velg antall ruter (kolonner x rader)"), board.get("grid", "3x3"))
+        if new_g:
+            board["grid"] = new_g
             normalize_board_tiles(board)
             state["wall_selected"] = 0
             save_wallboards()
+    elif act == "click_mode":
+        new_cm = pick_setting_option(
+            stdscr,
+            L("Default Enter / Click Action on Wallboard", "Standard Enter / Klikk-handling på Wallboard"),
+            [
+                ("popup", L("Open Control Popup (Space toggles directly)", "Åpne kontroll-popup (Space veksler direkte)")),
+                ("toggle", L("Direct Toggle (on/off immediately)", "Direkte toggle (av/på umiddelbart)")),
+            ],
+            cm_cur,
+        )
+        if new_cm:
+            board["click_mode"] = new_cm
+            save_wallboards()
+    elif act == "status_bg":
+        board["status_bg"] = not bool(board.get("status_bg", False))
+        save_wallboards()
+    elif act == "status_bg_style":
+        picked_st = pick_setting_option(
+            stdscr,
+            L("Status Background Style", "Stil for status-bakgrunn"),
+            [
+                ("fade", L("Faded raster (░) – soft translucent retro shade", "Fadet raster (░) – myk, dus retro-tone")),
+                ("bar", L("Left accent bar (▌) – clean minimal indicator", "Venstre fargestripe (▌) – ren minimal markering")),
+                ("solid", L("Solid fill – full colored tile background", "Heldekkende – massiv farget bakgrunn")),
+            ],
+            sbg_st,
+        )
+        if picked_st:
+            board["status_bg_style"] = picked_st
+            save_wallboards()
+    elif act == "status_bg_opacity":
+        pick_setting_option(
+            stdscr,
+            L("Status Background Opacity (excludes dimmers)", "Status-bakgrunn styrke / gjennomsiktighet (gjelder ikke dimmere)"),
+            [
+                (25, L("25% – Subtle / Dim (░)", "25% – Svak / Dus (░)")),
+                (40, L("40% – Balanced (░, default)", "40% – Balansert (░, standard)")),
+                (55, L("55% – Clear (▒)", "55% – Tydelig (▒)")),
+                (75, L("75% – Vivid (▒)", "75% – Kraftig (▒)")),
+            ],
+            int(config.get("status_bg_opacity", 40) or 40),
+            config_key="status_bg_opacity",
+            live_preview=True,
+        )
+        save_config()
     elif act == "rename":
         nm = input_popup(stdscr, L("Wallboard Name", "Wallboard-navn"), L("New name:", "Nytt navn:"), initial_value=board.get("name", ""), max_len=28)
         if nm:
             board["name"] = nm
             save_wallboards()
+    elif act == "duplicate":
+        dup = json.loads(json.dumps(board))
+        dup["name"] = f"{board.get('name', 'Board')} ({L('copy', 'kopi')})"[:28]
+        boards.append(dup)
+        wallboards_data["active_board"] = len(boards) - 1
+        state["wall_selected"] = 0
+        save_wallboards()
     elif act == "autofill":
         cols, rows = parse_grid_dims(board.get("grid", "3x3"))
         needed = cols * rows
         with entities_lock:
             favs = [eid for eid in favorites_list if eid in entity_by_id]
-        board["tiles"] = [{"title": "", "mode": "single", "entities": [eid], "show_meta": True} for eid in favs[:needed]]
+        board["tiles"] = [
+            {"title": "", "mode": "single", "entities": [eid], "items": [{"entity_id": eid, "label": "", "style": "compact"}], "show_meta": True, "hotkey": "auto", "action": "auto"}
+            for eid in favs[:needed]
+        ]
         normalize_board_tiles(board)
         save_wallboards()
     elif act == "create":
         nm = input_popup(stdscr, L("New Wallboard", "Nytt Wallboard"), L("Name (e.g. Energy, Living Room, Climate):", "Navn (f.eks. Energi, Stue, Klima):"), max_len=28)
         if not nm:
             return
-        tw = L("tiles", "ruter")
-        g_opts = [f"{g} ({parse_grid_dims(g)[0] * parse_grid_dims(g)[1]} {tw})" for g in WALLBOARD_GRID_PRESETS]
-        gp = list_popup(stdscr, L("Grid for new Wallboard", "Rutenett for nytt Wallboard"), g_opts, initial_index=2)
-        grid = gp.split()[0] if gp else "3x2"
-        new_b = {"name": nm, "grid": grid, "tiles": []}
+        grid = _pick_wallboard_grid(stdscr, L("Grid for new Wallboard", "Rutenett for nytt Wallboard"), "3x2") or "3x2"
+        new_b = {"name": nm, "grid": grid, "click_mode": "popup", "tiles": []}
         normalize_board_tiles(new_b)
         boards.append(new_b)
         wallboards_data["active_board"] = len(boards) - 1
@@ -4780,48 +5812,938 @@ def get_tile_extra_meta(entity):
     return " │ ".join(parts)
 
 
+def draw_wallboard_multi_items(stdscr, board, tile, y1, x1, y2, x2, inner_w, is_sel=False):
+    """Tegner underentiteter i en Multi-entitet-rute med individuell stil (compact/big/sparkline/bar/badge) og valgfri status-bakgrunn."""
+    items = normalize_tile_items(tile)
+    row_y = y1 + 1
+    max_y = y2
+    box_w = max(1, (x2 - x1) - 1)
+    for it in items:
+        if row_y >= max_y:
+            break
+        eid = it["entity_id"]
+        style = it.get("style", "compact")
+        with entities_lock:
+            ent = entity_by_id.get(eid)
+        if not ent:
+            safe_addstr(stdscr, row_y, x1 + 2, f"? {it.get('label') or eid}"[:inner_w], curses.color_pair(6))
+            row_y += 1
+            continue
+
+        tint = get_entity_status_bg(ent) if resolve_tile_status_bg_enabled(board, tile, item=it) else None
+        bg_style = board.get("status_bg_style", "fade") if board else "fade"
+        t_attr = get_tint_color_pair(tint[1], tint[0]) if (tint and bg_style == "solid") else None
+
+        def _fill_rows(start_r, count):
+            if not tint:
+                return
+            if bg_style == "solid" and t_attr is not None:
+                blank = " " * box_w
+                for rr in range(start_r, min(max_y, start_r + count)):
+                    safe_addstr(stdscr, rr, x1 + 1, blank, t_attr)
+            elif bg_style == "bar":
+                b_attr = get_tint_color_pair(_boost_tint_color(tint[0], 1), applied_theme_bg) | curses.A_BOLD
+                for rr in range(start_r, min(max_y, start_r + count)):
+                    safe_addstr(stdscr, rr, x1 + 1, "▌", b_attr)
+            else:
+                f_ch, f_col = _resolve_fade_char_and_color(tint[0], entity=ent)
+                f_attr = get_tint_color_pair(f_col, applied_theme_bg)
+                f_line = f_ch * box_w
+                for rr in range(start_r, min(max_y, start_r + count)):
+                    safe_addstr(stdscr, rr, x1 + 1, f_line, f_attr)
+
+        attrs = ent.get("attributes", {})
+        st = str(ent.get("state", ""))
+        fn = it.get("label") or str(attrs.get("friendly_name", eid))
+        if eid.startswith("media_player."):
+            m_inf = get_media_player_live_info(ent)
+            if m_inf and m_inf["summary"] and m_inf["state"] in ("playing", "paused", "buffering"):
+                fn = f"{fn} · {m_inf['summary']}"
+        live_s = get_live_state_badge(ent, compact=True)
+        u = "" if (eid.startswith("timer.") or get_timestamp_relative_info(ent)) else str(attrs.get("unit_of_measurement") or "")
+        val_txt = f"{live_s}{u}"
+        rem_h = max_y - row_y
+
+        if style == "big":
+            st_attr = (t_attr if t_attr is not None else (curses.color_pair(5) if not is_sel else curses.color_pair(3))) | curses.A_BOLD
+            if rem_h >= 4:
+                _fill_rows(row_y, 4)
+                safe_addstr(stdscr, row_y, x1 + 2, fn[:inner_w], t_attr if t_attr is not None else curses.color_pair(7))
+                row_y += 1
+                rem_h -= 1
+            if rem_h >= 3:
+                big_rows = render_big_ascii(val_txt, max_width=inner_w)
+                if any(big_rows):
+                    _fill_rows(row_y, 3)
+                    for bi, bline in enumerate(big_rows):
+                        if row_y + bi < max_y:
+                            cx = x1 + 2 + max(0, (inner_w - len(bline)) // 2)
+                            safe_addstr(stdscr, row_y + bi, cx, bline[:inner_w], st_attr)
+                    row_y += 3
+                    continue
+            _fill_rows(row_y, 1)
+            line = f"{fn[:max(4, inner_w - len(val_txt) - 2)]}  {val_txt}"
+            safe_addstr(stdscr, row_y, x1 + 2, line[:inner_w], (t_attr if t_attr is not None else get_state_color(st)) | curses.A_BOLD)
+            row_y += 1
+        elif style == "sparkline":
+            _fill_rows(row_y, 1)
+            pts, _ = ha_get_history(eid, hours=24)
+            nums = []
+            for _, sv in pts:
+                try:
+                    nums.append(float(sv))
+                except (ValueError, TypeError):
+                    pass
+            sp_w = max(5, min(14, inner_w // 3))
+            sp = build_sparkline(nums, sp_w) if len(nums) >= 2 else "·" * min(5, sp_w)
+            right = f"{val_txt} {sp}"
+            ln = fn[: max(4, inner_w - len(right) - 1)].ljust(max(1, inner_w - len(right))) + right
+            safe_addstr(stdscr, row_y, x1 + 2, ln[:inner_w], (t_attr if t_attr is not None else curses.color_pair(5)) | curses.A_BOLD)
+            row_y += 1
+        elif style == "bar":
+            _fill_rows(row_y, 1)
+            frac = None
+            pct_txt = val_txt
+            slider = get_entity_slider_info(ent)
+            if slider:
+                _, frac, pct_txt = slider
+            else:
+                try:
+                    v = float(st)
+                    if 0.0 <= v <= 100.0:
+                        frac = v / 100.0
+                        pct_txt = f"{int(round(v))}{u or '%'}"
+                except (ValueError, TypeError):
+                    pass
+            row_attr = t_attr if t_attr is not None else get_state_color(st)
+            if frac is not None and inner_w >= 14:
+                bar_w = max(4, min(10, inner_w - len(pct_txt) - 9))
+                right = f"{format_retro_bar(frac, bar_w)} {pct_txt}"
+                ln = fn[: max(4, inner_w - len(right) - 1)].ljust(max(1, inner_w - len(right))) + right
+                safe_addstr(stdscr, row_y, x1 + 2, ln[:inner_w], row_attr)
+            else:
+                st_s = f"[{val_txt}]"
+                ln = fn[: max(4, inner_w - len(st_s) - 1)].ljust(max(1, inner_w - len(st_s))) + st_s
+                safe_addstr(stdscr, row_y, x1 + 2, ln[:inner_w], row_attr)
+            row_y += 1
+        elif style == "badge":
+            _fill_rows(row_y, 1)
+            badge = f" {val_txt.upper()} "
+            lbl_w = max(4, inner_w - len(badge) - 1)
+            safe_addstr(stdscr, row_y, x1 + 2, fn[:lbl_w].ljust(lbl_w), t_attr if t_attr is not None else curses.color_pair(1))
+            safe_addstr(stdscr, row_y, x1 + 2 + lbl_w + 1, badge[: max(1, inner_w - lbl_w - 1)], (t_attr if t_attr is not None else get_state_color(st)) | curses.A_REVERSE | curses.A_BOLD)
+            row_y += 1
+        else:
+            _fill_rows(row_y, 1)
+            st_s = f"[{val_txt}]"
+            ln = fn[: max(4, inner_w - len(st_s) - 1)].ljust(max(1, inner_w - len(st_s))) + st_s
+            safe_addstr(stdscr, row_y, x1 + 2, ln[:inner_w], t_attr if t_attr is not None else get_state_color(st))
+            row_y += 1
+
+
+def build_crt_touch_rows(entity, has_tile_edit=False):
+    """Bygger rader med store klikkbare CRT Touch / Lyspenn-knapper tilpasset entitetens domene."""
+    eid = entity["entity_id"]
+    dom = eid.split(".")[0]
+    st = str(entity.get("state", "")).lower()
+    attrs = entity.get("attributes") or {}
+    rows = []  # liste av rader: hver rad er [(btn_id, label, payload), ...]
+
+    if dom == "light":
+        rows.append([
+            ("srv", L("ON", "PÅ"), ("light", "turn_on", {"entity_id": eid})),
+            ("srv", L("OFF", "AV"), ("light", "turn_off", {"entity_id": eid})),
+            ("srv", L("TOGGLE", "VEKSLE"), ("light", "toggle", {"entity_id": eid})),
+        ])
+        if "brightness" in attrs or "supported_color_modes" in attrs:
+            rows.append([
+                ("dim_pct", "10%", 10),
+                ("dim_pct", "25%", 25),
+                ("dim_pct", "50%", 50),
+                ("dim_pct", "75%", 75),
+                ("dim_pct", "100%", 100),
+            ])
+            fine_row = [
+                ("dim_delta", "-10%", -10),
+                ("dim_delta", "+10%", +10),
+                ("dim_input", L("Set %...", "Sett %..."), None),
+            ]
+            if "color_temp_kelvin" in attrs or "color_temp" in attrs:
+                fine_row.append(("kelvin_input", L("Kelvin...", "Kelvin..."), None))
+            if "rgb_color" in attrs or "rgbw_color" in attrs or "hs_color" in attrs:
+                fine_row.append(("rgb_input", "RGB...", None))
+            rows.append(fine_row)
+    elif dom in ("switch", "input_boolean"):
+        rows.append([
+            ("srv", L("ON", "PÅ"), (dom, "turn_on", {"entity_id": eid})),
+            ("srv", L("OFF", "AV"), (dom, "turn_off", {"entity_id": eid})),
+            ("srv", L("TOGGLE", "VEKSLE"), (dom, "toggle", {"entity_id": eid})),
+        ])
+    elif dom == "fan":
+        rows.append([
+            ("srv", L("ON", "PÅ"), ("fan", "turn_on", {"entity_id": eid})),
+            ("srv", L("OFF", "AV"), ("fan", "turn_off", {"entity_id": eid})),
+            ("srv", L("TOGGLE", "VEKSLE"), ("fan", "toggle", {"entity_id": eid})),
+        ])
+        if "percentage" in attrs:
+            rows.append([
+                ("srv", "25%", ("fan", "set_percentage", {"entity_id": eid, "percentage": 25})),
+                ("srv", "50%", ("fan", "set_percentage", {"entity_id": eid, "percentage": 50})),
+                ("srv", "75%", ("fan", "set_percentage", {"entity_id": eid, "percentage": 75})),
+                ("srv", "100%", ("fan", "set_percentage", {"entity_id": eid, "percentage": 100})),
+            ])
+    elif dom == "lock":
+        rows.append([
+            ("srv", L("LOCK", "LÅS"), ("lock", "lock", {"entity_id": eid})),
+            ("srv", L("UNLOCK", "LÅS OPP"), ("lock", "unlock", {"entity_id": eid})),
+        ])
+    elif dom == "cover":
+        rows.append([
+            ("srv", L("▲ OPEN", "▲ ÅPNE"), ("cover", "open_cover", {"entity_id": eid})),
+            ("srv", L("■ STOP", "■ STOPP"), ("cover", "stop_cover", {"entity_id": eid})),
+            ("srv", L("▼ CLOSE", "▼ LUKK"), ("cover", "close_cover", {"entity_id": eid})),
+        ])
+        if "current_position" in attrs:
+            rows.append([
+                ("srv", "25%", ("cover", "set_cover_position", {"entity_id": eid, "position": 25})),
+                ("srv", "50%", ("cover", "set_cover_position", {"entity_id": eid, "position": 50})),
+                ("srv", "75%", ("cover", "set_cover_position", {"entity_id": eid, "position": 75})),
+                ("cover_input", L("Set Pos...", "Sett pos..."), None),
+            ])
+    elif dom == "climate":
+        rows.append([
+            ("temp_delta", "-1.0°", -1.0),
+            ("temp_delta", "-0.5°", -0.5),
+            ("temp_delta", "+0.5°", +0.5),
+            ("temp_delta", "+1.0°", +1.0),
+            ("temp_input", L("Set Temp...", "Sett temp..."), None),
+        ])
+        hmodes = attrs.get("hvac_modes") or []
+        if hmodes:
+            hrow = []
+            for hm in hmodes[:6]:
+                mark = "● " if str(hm).lower() == st else ""
+                hrow.append(("srv", f"{mark}{str(hm).upper()}", ("climate", "set_hvac_mode", {"entity_id": eid, "hvac_mode": hm})))
+            rows.append(hrow)
+        extra_c = []
+        if attrs.get("preset_modes"):
+            extra_c.append(("climate_preset", L("Preset...", "Forhåndsvalg..."), None))
+        if attrs.get("fan_modes"):
+            extra_c.append(("climate_fan", L("Fan Mode...", "Vifte..."), None))
+        if extra_c:
+            rows.append(extra_c)
+    elif dom == "timer":
+        rows.append([
+            ("srv", L("▶ START", "▶ START"), ("timer", "start", {"entity_id": eid})),
+            ("srv", L("⏸ PAUSE", "⏸ PAUSE"), ("timer", "pause", {"entity_id": eid})),
+            ("srv", L("⏹ CANCEL", "⏹ AVBRYT"), ("timer", "cancel", {"entity_id": eid})),
+            ("srv", L("✓ FINISH", "✓ FULLFØR"), ("timer", "finish", {"entity_id": eid})),
+        ])
+        rows.append([
+            ("timer_dur", "1m", "00:01:00"),
+            ("timer_dur", "5m", "00:05:00"),
+            ("timer_dur", "10m", "00:10:00"),
+            ("timer_dur", "15m", "00:15:00"),
+            ("timer_dur", "30m", "00:30:00"),
+            ("timer_dur", "1h", "01:00:00"),
+        ])
+        rows.append([
+            ("timer_input", L("Set Duration (HH:MM:SS)...", "Sett varighet (TT:MM:SS)..."), None),
+        ])
+    elif dom == "media_player":
+        rows.append([
+            ("srv", "◀◀", ("media_player", "media_previous_track", {"entity_id": eid})),
+            ("srv", L("▶ PLAY", "▶ SPILL"), ("media_player", "media_play", {"entity_id": eid})),
+            ("srv", L("⏸ PAUSE", "⏸ PAUSE"), ("media_player", "media_pause", {"entity_id": eid})),
+            ("srv", "⏹", ("media_player", "media_stop", {"entity_id": eid})),
+            ("srv", "▶▶", ("media_player", "media_next_track", {"entity_id": eid})),
+        ])
+        is_m = bool(attrs.get("is_volume_muted", False))
+        vol_row = [
+            ("vol_delta", "VOL -10%", -0.10),
+            ("vol_delta", "VOL +10%", +0.10),
+            ("srv", L("UNMUTE", "LYD PÅ") if is_m else L("MUTE", "DEMP"), ("media_player", "volume_mute", {"entity_id": eid, "is_volume_muted": not is_m})),
+            ("vol_input", L("Set Vol...", "Sett vol..."), None),
+        ]
+        rows.append(vol_row)
+        ext_m = []
+        if attrs.get("source_list"):
+            ext_m.append(("media_source", L("Source...", "Kilde..."), None))
+        ext_m.append(("srv", L("PWR ON", "STRØM PÅ"), ("media_player", "turn_on", {"entity_id": eid})))
+        ext_m.append(("srv", L("PWR OFF", "STRØM AV"), ("media_player", "turn_off", {"entity_id": eid})))
+        rows.append(ext_m)
+    elif dom == "scene":
+        rows.append([
+            ("srv", L("▶ ACTIVATE SCENE", "▶ AKTIVER SCENE"), ("scene", "turn_on", {"entity_id": eid})),
+            ("srv", L("Fade 2s", "Fade 2s"), ("scene", "turn_on", {"entity_id": eid, "transition": 2})),
+            ("srv", L("Fade 5s", "Fade 5s"), ("scene", "turn_on", {"entity_id": eid, "transition": 5})),
+        ])
+    elif dom == "script":
+        rows.append([
+            ("srv", L("▶ RUN SCRIPT", "▶ KJØR SCRIPT"), ("script", "turn_on", {"entity_id": eid})),
+            ("srv", L("⏹ STOP", "⏹ STOPP"), ("script", "turn_off", {"entity_id": eid})),
+        ])
+    elif dom == "automation":
+        rows.append([
+            ("srv", L("▶ TRIGGER", "▶ UTLØS"), ("automation", "trigger", {"entity_id": eid})),
+            ("srv", L("ENABLE", "AKTIVER"), ("automation", "turn_on", {"entity_id": eid})),
+            ("srv", L("DISABLE", "DEAKTIVER"), ("automation", "turn_off", {"entity_id": eid})),
+            ("traces", L("TRACES", "TRACES"), None),
+        ])
+    elif dom in ("button", "input_button"):
+        rows.append([
+            ("srv", L("◉ PRESS BUTTON", "◉ TRYKK KNAPP"), (dom, "press", {"entity_id": eid})),
+        ])
+    elif dom in ("input_number", "number"):
+        step = float(attrs.get("step") or 1)
+        rows.append([
+            ("num_delta", f"-{step:g}", -step),
+            ("num_delta", f"+{step:g}", +step),
+            ("num_input", L("Set Value...", "Sett verdi..."), None),
+        ])
+    elif dom in ("input_select", "select"):
+        opts = attrs.get("options") or []
+        if 1 <= len(opts) <= 6:
+            cur_r = []
+            for o in opts:
+                mark = "● " if str(o).lower() == st else ""
+                cur_r.append(("srv", f"{mark}{str(o)[:16]}", (dom, "select_option", {"entity_id": eid, "option": o})))
+                if len(cur_r) == 3:
+                    rows.append(cur_r)
+                    cur_r = []
+            if cur_r:
+                rows.append(cur_r)
+        else:
+            rows.append([("select_opt", L("Select Option...", "Velg alternativ..."), None)])
+    elif dom in ("input_text", "text"):
+        rows.append([("text_input", L("Edit Text...", "Rediger tekst..."), None)])
+    elif dom == "vacuum":
+        rows.append([
+            ("srv", L("▶ START", "▶ START"), ("vacuum", "start", {"entity_id": eid})),
+            ("srv", L("⏸ PAUSE", "⏸ PAUSE"), ("vacuum", "pause", {"entity_id": eid})),
+            ("srv", L("⌂ DOCK", "⌂ DOKK"), ("vacuum", "return_to_base", {"entity_id": eid})),
+            ("srv", L("◎ LOCATE", "◎ FINN"), ("vacuum", "locate", {"entity_id": eid})),
+        ])
+
+    # Bunnrad med verktøy-knapper
+    util_row = [("inspect", L("Inspector", "Inspektør"), None)]
+    if has_tile_edit:
+        util_row.append(("edit_tile", L("Edit Tile", "Rediger rute"), None))
+    util_row.append(("close", L("Close [ESC]", "Lukk [ESC]"), None))
+    rows.append(util_row)
+    return rows
+
+
+def execute_crt_touch_button(stdscr, entity, btn_id, payload):
+    """Utfører handling fra en knapp i CRT Touch-popupen. Returnerer (status_code, feedback_msg)."""
+    eid = entity["entity_id"]
+    dom = eid.split(".")[0]
+    attrs = entity.get("attributes") or {}
+
+    if btn_id == "close":
+        return "__CLOSE__", ""
+    if btn_id == "inspect":
+        return "__INSPECT__", ""
+    if btn_id == "edit_tile":
+        return "__EDIT_TILE__", ""
+    if btn_id == "traces":
+        automation_trace_popup(stdscr, automation_entity=entity)
+        return "ok", L("Closed traces.", "Lukket traces.")
+
+    if is_read_only():
+        return "locked", L("LOCKED (Read-Only) – unlock with Shift+L", "LÅST (Read-Only) – lås opp med Shift+L")
+
+    if btn_id == "srv":
+        s_dom, s_srv, s_data = payload
+        if ha_call_service(s_dom, s_srv, s_data):
+            add_log_entry("DU", f"[TOUCH] {eid} → {s_dom}.{s_srv}")
+            ha_get_single_state(eid)
+            return "ok", f"✓ {s_dom}.{s_srv}"
+        return "err", L(f"Failed: {s_dom}.{s_srv}", f"Feilet: {s_dom}.{s_srv}")
+
+    if btn_id == "dim_pct":
+        pct = max(0, min(100, int(payload)))
+        b = int(round(pct / 100.0 * 255))
+        ok = ha_call_service("light", "turn_off", {"entity_id": eid}) if b == 0 else ha_call_service("light", "turn_on", {"entity_id": eid, "brightness": b})
+        if ok:
+            add_log_entry("DU", f"[TOUCH] {eid} brightness={pct}%")
+            ha_get_single_state(eid)
+            return "ok", f"✓ {L('Brightness', 'Lysstyrke')} → {pct}%"
+        return "err", L("Brightness update failed", "Kunne ikke sette lysstyrke")
+
+    if btn_id == "dim_delta":
+        cur_b = float(attrs.get("brightness") or (255 if str(entity.get("state", "")).lower() == "on" else 0))
+        cur_pct = int(round(cur_b / 255.0 * 100))
+        new_pct = max(0, min(100, cur_pct + int(payload)))
+        return execute_crt_touch_button(stdscr, entity, "dim_pct", new_pct)
+
+    if btn_id == "dim_input":
+        cur_b = attrs.get("brightness")
+        cur_s = str(int(round(float(cur_b) / 255.0 * 100))) if cur_b is not None else "50"
+        v = input_popup(stdscr, L("Set Brightness", "Sett lysstyrke"), L("Brightness in % (0–100):", "Lysstyrke i % (0–100):"), initial_value=cur_s, max_len=6)
+        if v is None or not v:
+            return "ok", ""
+        try:
+            pct = max(0, min(100, int(float(v.rstrip("%")))))
+            return execute_crt_touch_button(stdscr, entity, "dim_pct", pct)
+        except ValueError:
+            return "err", L("Invalid percentage", "Ugyldig prosentverdi")
+
+    if btn_id == "kelvin_input":
+        cur_k = str(attrs.get("color_temp_kelvin") or 3000)
+        v = input_popup(stdscr, L("Color Temperature", "Fargetemperatur"), L("Kelvin (e.g. 2200–6500):", "Kelvin (f.eks. 2200–6500):"), initial_value=cur_k, max_len=8)
+        if v:
+            try:
+                kv = int(float(v))
+                if ha_call_service("light", "turn_on", {"entity_id": eid, "color_temp_kelvin": kv}):
+                    ha_get_single_state(eid)
+                    return "ok", f"✓ {kv}K"
+            except ValueError:
+                return "err", L("Invalid Kelvin value", "Ugyldig Kelvin-verdi")
+        return "ok", ""
+
+    if btn_id == "rgb_input":
+        cur_rgb = attrs.get("rgb_color") or [255, 200, 120]
+        cur_s = ",".join(str(x) for x in cur_rgb[:3])
+        v = input_popup(stdscr, "RGB", L("RGB values (r,g,b – 0..255):", "RGB-verdier (r,g,b – 0..255):"), initial_value=cur_s, max_len=16)
+        if v:
+            try:
+                parts = [max(0, min(255, int(p.strip()))) for p in v.split(",")]
+                if len(parts) == 3 and ha_call_service("light", "turn_on", {"entity_id": eid, "rgb_color": parts}):
+                    ha_get_single_state(eid)
+                    return "ok", f"✓ RGB {parts}"
+            except ValueError:
+                return "err", L("Invalid RGB (use r,g,b)", "Ugyldig RGB (bruk r,g,b)")
+        return "ok", ""
+
+    if btn_id == "cover_input":
+        cur_p = str(attrs.get("current_position") or 50)
+        v = input_popup(stdscr, L("Cover Position", "Cover-posisjon"), L("Position 0–100%:", "Posisjon 0–100%:"), initial_value=cur_p, max_len=6)
+        if v:
+            try:
+                p = max(0, min(100, int(float(v.rstrip("%")))))
+                if ha_call_service("cover", "set_cover_position", {"entity_id": eid, "position": p}):
+                    ha_get_single_state(eid)
+                    return "ok", f"✓ {L('Position', 'Posisjon')} → {p}%"
+            except ValueError:
+                return "err", L("Invalid position", "Ugyldig posisjon")
+        return "ok", ""
+
+    if btn_id == "temp_delta":
+        cur_t = float(attrs.get("temperature") if attrs.get("temperature") is not None else 21.0)
+        new_t = round(cur_t + float(payload), 1)
+        if ha_call_service("climate", "set_temperature", {"entity_id": eid, "temperature": new_t}):
+            add_log_entry("DU", f"[TOUCH] {eid} temp={new_t}")
+            ha_get_single_state(eid)
+            return "ok", f"✓ {L('Setpoint', 'Måltemp')} → {new_t}°"
+        return "err", L("Failed setting temperature", "Kunne ikke sette temperatur")
+
+    if btn_id == "temp_input":
+        cur_t = str(attrs.get("temperature") or 21)
+        v = input_popup(stdscr, L("Target Temperature", "Måltemperatur"), L("Temperature (°C):", "Temperatur (°C):"), initial_value=cur_t, max_len=8)
+        if v:
+            try:
+                nv = round(float(v.replace(",", ".")), 1)
+                if ha_call_service("climate", "set_temperature", {"entity_id": eid, "temperature": nv}):
+                    ha_get_single_state(eid)
+                    return "ok", f"✓ {L('Setpoint', 'Måltemp')} → {nv}°"
+            except ValueError:
+                return "err", L("Invalid temperature", "Ugyldig temperatur")
+        return "ok", ""
+
+    if btn_id == "climate_preset":
+        modes = attrs.get("preset_modes") or []
+        ch = pick_setting_option(stdscr, L("Preset Mode", "Forhåndsvalg"), [(m, str(m)) for m in modes], attrs.get("preset_mode"))
+        if ch and ha_call_service("climate", "set_preset_mode", {"entity_id": eid, "preset_mode": ch}):
+            ha_get_single_state(eid)
+            return "ok", f"✓ Preset → {ch}"
+        return "ok", ""
+
+    if btn_id == "climate_fan":
+        modes = attrs.get("fan_modes") or []
+        ch = pick_setting_option(stdscr, L("Fan Mode", "Viftemodus"), [(m, str(m)) for m in modes], attrs.get("fan_mode"))
+        if ch and ha_call_service("climate", "set_fan_mode", {"entity_id": eid, "fan_mode": ch}):
+            ha_get_single_state(eid)
+            return "ok", f"✓ Fan → {ch}"
+        return "ok", ""
+
+    if btn_id == "timer_dur":
+        if ha_call_service("timer", "start", {"entity_id": eid, "duration": str(payload)}):
+            add_log_entry("DU", f"[TOUCH] {eid} start duration={payload}")
+            ha_get_single_state(eid)
+            return "ok", f"✓ {L('Started', 'Startet')} ({payload})"
+        return "err", L("Could not start timer", "Kunne ikke starte timer")
+
+    if btn_id == "timer_input":
+        cur_d = str(attrs.get("duration") or "00:10:00")
+        v = input_popup(stdscr, L("Start Timer", "Start timer"), L("Duration (HH:MM:SS or seconds):", "Varighet (TT:MM:SS eller sekunder):"), initial_value=cur_d, max_len=16)
+        if v:
+            if ha_call_service("timer", "start", {"entity_id": eid, "duration": v}):
+                add_log_entry("DU", f"[TOUCH] {eid} start duration={v}")
+                ha_get_single_state(eid)
+                return "ok", f"✓ {L('Started', 'Startet')} ({v})"
+            return "err", L("Invalid duration / failed", "Ugyldig varighet / feilet")
+        return "ok", ""
+
+    if btn_id == "vol_delta":
+        cur_v = float(attrs.get("volume_level") if attrs.get("volume_level") is not None else 0.3)
+        nv = max(0.0, min(1.0, round(cur_v + float(payload), 2)))
+        if ha_call_service("media_player", "volume_set", {"entity_id": eid, "volume_level": nv}):
+            ha_get_single_state(eid)
+            return "ok", f"✓ Vol → {int(round(nv * 100))}%"
+        return "err", L("Volume change failed", "Volumendring feilet")
+
+    if btn_id == "vol_input":
+        cur_v = str(int(round(float(attrs.get("volume_level") or 0.3) * 100)))
+        v = input_popup(stdscr, L("Set Volume", "Sett volum"), L("Volume in % (0–100):", "Volum i % (0–100):"), initial_value=cur_v, max_len=6)
+        if v:
+            try:
+                nv = max(0.0, min(1.0, float(v.rstrip("%").replace(",", ".")) / 100.0))
+                if ha_call_service("media_player", "volume_set", {"entity_id": eid, "volume_level": nv}):
+                    ha_get_single_state(eid)
+                    return "ok", f"✓ Vol → {int(round(nv * 100))}%"
+            except ValueError:
+                return "err", L("Invalid volume", "Ugyldig volum")
+        return "ok", ""
+
+    if btn_id == "media_source":
+        srcs = attrs.get("source_list") or []
+        ch = pick_setting_option(stdscr, L("Select Source", "Velg kilde"), [(s, str(s)) for s in srcs], attrs.get("source"))
+        if ch and ha_call_service("media_player", "select_source", {"entity_id": eid, "source": ch}):
+            ha_get_single_state(eid)
+            return "ok", f"✓ {L('Source', 'Kilde')} → {ch}"
+        return "ok", ""
+
+    if btn_id == "num_delta":
+        try:
+            cur_n = float(entity.get("state") or 0)
+        except (ValueError, TypeError):
+            cur_n = 0.0
+        mn = attrs.get("min")
+        mx = attrs.get("max")
+        nv = round(cur_n + float(payload), 3)
+        if mn is not None:
+            nv = max(float(mn), nv)
+        if mx is not None:
+            nv = min(float(mx), nv)
+        if ha_call_service(dom, "set_value", {"entity_id": eid, "value": nv}):
+            ha_get_single_state(eid)
+            return "ok", f"✓ {L('Value', 'Verdi')} → {nv:g}"
+        return "err", L("Failed setting value", "Kunne ikke sette verdi")
+
+    if btn_id == "num_input":
+        v = input_popup(stdscr, L("Set Value", "Sett verdi"), f"{eid} ({attrs.get('min', '')}..{attrs.get('max', '')}):", initial_value=str(entity.get("state", "")), max_len=20)
+        if v:
+            try:
+                nv = float(v.replace(",", "."))
+                if ha_call_service(dom, "set_value", {"entity_id": eid, "value": nv}):
+                    ha_get_single_state(eid)
+                    return "ok", f"✓ {L('Value', 'Verdi')} → {nv:g}"
+            except ValueError:
+                return "err", L("Invalid number", "Ugyldig tall")
+        return "ok", ""
+
+    if btn_id == "select_opt":
+        opts = attrs.get("options") or []
+        ch = pick_setting_option(stdscr, L("Select Option", "Velg alternativ"), [(o, str(o)) for o in opts], entity.get("state"))
+        if ch and ha_call_service(dom, "select_option", {"entity_id": eid, "option": ch}):
+            ha_get_single_state(eid)
+            return "ok", f"✓ → {ch}"
+        return "ok", ""
+
+    if btn_id == "text_input":
+        v = input_popup(stdscr, L("Edit Text", "Rediger tekst"), f"{eid}:", initial_value=str(entity.get("state", "")), max_len=120)
+        if v is not None and ha_call_service(dom, "set_value", {"entity_id": eid, "value": v}):
+            ha_get_single_state(eid)
+            return "ok", f"✓ → {v[:24]}"
+        return "ok", ""
+
+    return "ok", ""
+
+
+def crt_touch_control_popup(stdscr, entity, board=None, tile_idx=None):
+    """Retro CRT Touch / Lyspenn-kontrollpopup med store klikkbare knapper, live status og full tastatur/mus-støtte."""
+    if not entity:
+        return None
+    eid = entity["entity_id"]
+    sel_r, sel_c = 0, 0
+    feedback = ""
+    stdscr.timeout(UI_REFRESH_MS)
+    try:
+        while True:
+            with entities_lock:
+                cur_ent = entity_by_id.get(eid) or entity
+            attrs = cur_ent.get("attributes") or {}
+            fname = str(attrs.get("friendly_name", eid))
+            st_raw = str(cur_ent.get("state", ""))
+            unit = str(attrs.get("unit_of_measurement") or "")
+            has_edit = (board is not None and tile_idx is not None)
+            btn_rows = build_crt_touch_rows(cur_ent, has_tile_edit=has_edit)
+            sel_r = max(0, min(sel_r, len(btn_rows) - 1))
+            sel_c = max(0, min(sel_c, len(btn_rows[sel_r]) - 1))
+
+            # Bygg live status-sammendrag øverst i kontrollpanelet
+            live_parts = []
+            ti = get_timer_live_info(cur_ent)
+            mi = get_media_player_live_info(cur_ent)
+            slider = get_entity_slider_info(cur_ent)
+            if ti:
+                live_parts.append(f"⏱ {ti['text']} ({st_raw.upper()})")
+            elif mi:
+                np = f" · {mi['now_playing']}" if mi["now_playing"] else ""
+                pt = f" [{mi['pos_text']}]" if mi["pos_text"] else ""
+                live_parts.append(f"{st_raw.upper()}{np}{pt}")
+            else:
+                live_parts.append(f"{st_raw.upper()}{unit}")
+            if slider:
+                _, frac, stxt = slider
+                live_parts.append(f"{format_retro_bar(frac, 12)} {stxt}")
+            elif eid.startswith("climate.") and attrs.get("current_temperature") is not None:
+                live_parts.append(L(f"Now: {attrs['current_temperature']}°  Set: {attrs.get('temperature', '?')}°", f"Nå: {attrs['current_temperature']}°  Mål: {attrs.get('temperature', '?')}°"))
+            status_line = "  │  ".join(live_parts)
+
+            # Beregn størrelse ut fra bredeste knapperad
+            row_widths = [sum(len(lbl) + 5 for _, lbl, _ in r) for r in btn_rows]
+            max_row_w = max(row_widths) if row_widths else 40
+            h, w = stdscr.getmaxyx()
+            width = max(54, min(w - 4, max(max_row_w + 6, len(status_line) + 8, len(fname) + 12)))
+            height = min(h - 2, 7 + len(btn_rows) * 2 + (1 if feedback else 0))
+            x = max(0, (w - width) // 2)
+            y = max(0, (h - height) // 2)
+
+            redraw_background()
+            draw_popup_frame(stdscr, y, x, height, width, f"CRT CONTROL: {fname[:max(10, width - 20)]}")
+
+            # Entitets-ID + live statuslinje
+            inner_w = max(10, width - 4)
+            ro_badge = L(" [READ-ONLY]", " [READ-ONLY]") if is_read_only() else ""
+            safe_addstr(stdscr, y + 2, x + 2, f"{eid}{ro_badge}"[:inner_w], curses.color_pair(2) | curses.A_DIM)
+            safe_addstr(stdscr, y + 3, x + 2, f" {status_line}"[:inner_w].ljust(inner_w), curses.color_pair(1) | curses.A_BOLD)
+
+            # Tegn knapperadene + lagre hitboxes for direkte mus/touch-klikk
+            hitboxes = []  # [(by, bx1, bx2, r_i, c_i)]
+            cur_y = y + 5
+            for r_i, r_btns in enumerate(btn_rows):
+                if cur_y >= y + height - 2:
+                    break
+                cur_x = x + 3
+                for c_i, (_, b_lbl, _) in enumerate(r_btns):
+                    txt = f"[ {b_lbl} ]"
+                    if cur_x + len(txt) > x + width - 2:
+                        break
+                    is_sel = (r_i == sel_r and c_i == sel_c)
+                    b_attr = (curses.color_pair(9) | curses.A_BOLD) if is_sel else (curses.color_pair(1) | curses.A_BOLD)
+                    safe_addstr(stdscr, cur_y, cur_x, txt, b_attr)
+                    hitboxes.append((cur_y, cur_x, cur_x + len(txt) - 1, r_i, c_i))
+                    cur_x += len(txt) + 2
+                cur_y += 2
+
+            if feedback and y + height - 3 > cur_y - 2:
+                safe_addstr(stdscr, y + height - 3, x + 2, feedback[:inner_w].ljust(inner_w), curses.color_pair(2) | curses.A_BOLD)
+
+            hint = L("←/→/↑/↓: select | Enter/Click: activate | ESC: close", "←/→/↑/↓: velg | Enter/Klikk: aktiver | ESC: lukk")
+            safe_addstr(stdscr, y + height - 2, x + 2, hint[:inner_w], curses.color_pair(2) | curses.A_DIM)
+            stdscr.refresh()
+
+            key = stdscr.getch()
+            if key == -1:
+                continue
+            if key in (27, ord("q")):
+                return None
+
+            activated = None
+            if key == curses.KEY_MOUSE:
+                try:
+                    _, mx, my, _, bstate = curses.getmouse()
+                    if not is_mouse_left_click(bstate):
+                        continue
+                    if not (x <= mx < x + width and y <= my < y + height):
+                        return None
+                    for by, bx1, bx2, ri, ci in hitboxes:
+                        if my == by and bx1 <= mx <= bx2:
+                            sel_r, sel_c = ri, ci
+                            activated = btn_rows[ri][ci]
+                            break
+                except curses.error:
+                    pass
+            elif key == curses.KEY_LEFT:
+                sel_c = (sel_c - 1) % len(btn_rows[sel_r])
+            elif key == curses.KEY_RIGHT:
+                sel_c = (sel_c + 1) % len(btn_rows[sel_r])
+            elif key == curses.KEY_UP:
+                sel_r = (sel_r - 1) % len(btn_rows)
+                sel_c = min(sel_c, len(btn_rows[sel_r]) - 1)
+            elif key == curses.KEY_DOWN:
+                sel_r = (sel_r + 1) % len(btn_rows)
+                sel_c = min(sel_c, len(btn_rows[sel_r]) - 1)
+            elif key == 9:
+                sel_c += 1
+                if sel_c >= len(btn_rows[sel_r]):
+                    sel_c = 0
+                    sel_r = (sel_r + 1) % len(btn_rows)
+            elif key in (curses.KEY_BTAB, 353):
+                sel_c -= 1
+                if sel_c < 0:
+                    sel_r = (sel_r - 1) % len(btn_rows)
+                    sel_c = len(btn_rows[sel_r]) - 1
+            elif is_enter_key(key) or key == ord(" "):
+                activated = btn_rows[sel_r][sel_c]
+
+            if activated:
+                b_id, _, b_pay = activated
+                code, msg = execute_crt_touch_button(stdscr, cur_ent, b_id, b_pay)
+                if code == "__CLOSE__":
+                    return None
+                if code == "__INSPECT__":
+                    return "__INSPECT__"
+                if code == "__EDIT_TILE__":
+                    return "__EDIT_TILE__"
+                if msg:
+                    feedback = msg
+    finally:
+        stdscr.timeout(UI_REFRESH_MS)
+
+
+def execute_wallboard_tile_action(stdscr, state, board, tile_idx, trigger="enter"):
+    """Utfører handling for en Wallboard-rute (trigger: 'enter', 'space', 'hotkey', 'click')."""
+    tiles, _, _ = normalize_board_tiles(board)
+    if not (0 <= tile_idx < len(tiles)):
+        return
+    tile = tiles[tile_idx]
+    items = normalize_tile_items(tile)
+    t_mode = tile.get("mode", "single")
+    with entities_lock:
+        resolved = [entity_by_id[it["entity_id"]] for it in items if it["entity_id"] in entity_by_id]
+    primary = resolved[0] if resolved else None
+
+    # Tom rute (uten makro) -> åpne redigering på Enter/klikk
+    if t_mode != "macro" and not items and tile.get("action", "auto") != "macro":
+        if trigger in ("enter", "click"):
+            wallboard_edit_tile_dialog(stdscr, board, tile_idx)
+        return
+
+    # Effektiv handling
+    raw_act = tile.get("action", "auto")
+    if trigger == "space":
+        # Space veksler alltid direkte som standard (unntatt eksplisitt makro/none/toggle_all)
+        if t_mode == "macro" or raw_act == "macro":
+            eff = "macro"
+        elif raw_act == "toggle_all":
+            eff = "toggle_all"
+        elif raw_act == "entity":
+            eff = "toggle_entity"
+        elif raw_act == "none":
+            eff = "none"
+        else:
+            eff = "toggle"
+    elif trigger == "hotkey":
+        if t_mode == "macro" or raw_act == "macro":
+            eff = "macro"
+        elif raw_act in ("toggle_all", "inspector", "none"):
+            eff = raw_act
+        elif raw_act == "entity":
+            eff = "toggle_entity"
+        elif raw_act == "popup":
+            eff = "popup"
+        else:
+            eff = "toggle"
+    else:
+        # Enter eller klikk/touch
+        if t_mode == "macro" or raw_act == "macro":
+            eff = "macro"
+        elif raw_act == "auto":
+            eff = board.get("click_mode", "popup")
+        else:
+            eff = raw_act
+
+    if eff == "none":
+        state["tso_last_msg"] = L("Display-only tile", "Kun visningsrute")
+        return
+
+    if eff == "macro":
+        mname = (tile.get("action_macro") if raw_act == "macro" else None) or tile.get("macro") or ""
+        if mname:
+            _, state["tso_last_msg"] = execute_macro(stdscr, mname, state)
+        else:
+            state["tso_last_msg"] = L("No macro configured on tile (press 'e')", "Ingen makro valgt på ruten (trykk 'e')")
+        return
+
+    if eff == "inspector":
+        if primary:
+            state["wall_kiosk"] = False
+            state["insp_entity_id"] = primary["entity_id"]
+            state["page"] = "inspector"
+        return
+
+    if eff == "toggle_all":
+        cnt = 0
+        for e in resolved:
+            if e["entity_id"].split(".")[0] in TSO_CONTROLLABLE_DOMAINS:
+                ha_toggle(e)
+                ha_get_single_state(e["entity_id"])
+                cnt += 1
+        state["tso_last_msg"] = (
+            L("LOCKED (Read-Only)", "LÅST (Read-Only)")
+            if is_read_only()
+            else L(f"Toggled {cnt} entities in tile #{tile_idx + 1}", f"Vekslet {cnt} entiteter i rute #{tile_idx + 1}")
+        )
+        return
+
+    if eff in ("entity", "toggle_entity"):
+        target_eid = tile.get("action_entity") or (primary["entity_id"] if primary else "")
+        with entities_lock:
+            target = entity_by_id.get(target_eid)
+        if not target:
+            state["tso_last_msg"] = L("Target entity not found", "Fant ikke mål-entitet")
+            return
+        if eff == "toggle_entity" or board.get("click_mode", "popup") == "toggle":
+            ha_toggle(target)
+            ha_get_single_state(target["entity_id"])
+            state["tso_last_msg"] = f"Toggled {target['entity_id']}" if not is_read_only() else L("LOCKED (Read-Only)", "LÅST (Read-Only)")
+        else:
+            res = crt_touch_control_popup(stdscr, target, board=board, tile_idx=tile_idx)
+            if res == "__INSPECT__":
+                state["wall_kiosk"] = False
+                state["insp_entity_id"] = target["entity_id"]
+                state["page"] = "inspector"
+            elif res == "__EDIT_TILE__":
+                wallboard_edit_tile_dialog(stdscr, board, tile_idx)
+            else:
+                ha_get_single_state(target["entity_id"])
+        return
+
+    # Kalender / To-Do spesialruter
+    if t_mode == "calendar" and primary and primary["entity_id"].startswith("calendar."):
+        calendar_notifications_popup(stdscr)
+        return
+    if t_mode == "todo" and primary and primary["entity_id"].startswith("todo."):
+        t_lists = get_todo_entities()
+        for ti, tl in enumerate(t_lists):
+            if tl["entity_id"] == primary["entity_id"]:
+                state["todo_list_idx"] = ti
+                break
+        state["wall_kiosk"] = False
+        state["page"] = "todo"
+        return
+
+    if eff == "toggle":
+        if primary:
+            ha_toggle(primary)
+            ha_get_single_state(primary["entity_id"])
+            state["tso_last_msg"] = f"Toggled [{tile_idx + 1}] {primary['entity_id']}" if not is_read_only() else L("LOCKED (Read-Only)", "LÅST (Read-Only)")
+        return
+
+    # eff == "popup"
+    if (t_mode == "multi" or len(resolved) > 1) and len(resolved) > 1:
+        # Multi-entitet velgermeny: velg hvilken underentitet du vil styre!
+        p_rows = []
+        p_map = {}
+        for it in items:
+            with entities_lock:
+                e = entity_by_id.get(it["entity_id"])
+            if not e:
+                continue
+            fn = it.get("label") or str(e.get("attributes", {}).get("friendly_name", e["entity_id"]))
+            lbl = f"{fn}  [{get_live_state_badge(e, compact=True)}]  ({e['entity_id']})"
+            p_rows.append(lbl)
+            p_map[lbl] = ("entity", e)
+        tog_all_lbl = L("⚡ Toggle all controllable in tile", "⚡ Toggle alle styrbare i ruten")
+        edit_lbl = L("✎ Edit tile...", "✎ Rediger rute...")
+        p_rows.append(tog_all_lbl)
+        p_map[tog_all_lbl] = ("toggle_all", None)
+        p_rows.append(edit_lbl)
+        p_map[edit_lbl] = ("edit", None)
+        ch = list_popup(stdscr, tile.get("title") or f"{L('Tile', 'Rute')} #{tile_idx + 1}", p_rows)
+        if not ch or ch not in p_map:
+            return
+        k_act, k_obj = p_map[ch]
+        if k_act == "toggle_all":
+            execute_wallboard_tile_action(stdscr, state, board, tile_idx, trigger="space")
+        elif k_act == "edit":
+            wallboard_edit_tile_dialog(stdscr, board, tile_idx)
+        elif k_act == "entity" and k_obj:
+            res = crt_touch_control_popup(stdscr, k_obj, board=board, tile_idx=tile_idx)
+            if res == "__INSPECT__":
+                state["wall_kiosk"] = False
+                state["insp_entity_id"] = k_obj["entity_id"]
+                state["page"] = "inspector"
+            elif res == "__EDIT_TILE__":
+                wallboard_edit_tile_dialog(stdscr, board, tile_idx)
+            else:
+                ha_get_single_state(k_obj["entity_id"])
+        return
+
+    if primary:
+        res = crt_touch_control_popup(stdscr, primary, board=board, tile_idx=tile_idx)
+        if res == "__INSPECT__":
+            state["wall_kiosk"] = False
+            state["insp_entity_id"] = primary["entity_id"]
+            state["page"] = "inspector"
+        elif res == "__EDIT_TILE__":
+            wallboard_edit_tile_dialog(stdscr, board, tile_idx)
+        else:
+            ha_get_single_state(primary["entity_id"])
+
+
 def draw_wallboard_page(stdscr, state, favorites_list, watch_h=0):
     h, w = stdscr.getmaxyx()
     kiosk = bool(state.get("wall_kiosk", False))
     top = 0 if kiosk else get_content_top()
     footer_h = 0 if kiosk else get_footer_height()
     bottom = h - footer_h - (0 if kiosk else watch_h) - 1
-    if bottom <= top + 5:
+    if bottom <= top + 4:
         return [], None, None
 
     board, b_idx, boards = get_active_wallboard(favorites_list)
     tiles, cols, rows_n = normalize_board_tiles(board)
+    _, idx_to_key = get_board_hotkey_map(board)
 
-    # Faner øverst på Wallboard
-    tabs = []
+    # Faner og klikkbare knapper øverst på Wallboard
+    bar_attr = curses.color_pair(8) | curses.A_BOLD
+    safe_addstr(stdscr, top, 0, " " * max(1, w - 1), bar_attr)
+    bx = 1
+    head_pfx = f"{time.strftime('%H:%M:%S')} │ " if kiosk else "PANEL: HA-WALL-3270 │ "
+    safe_addstr(stdscr, top, bx, head_pfx, bar_attr)
+    bx += len(head_pfx)
     for i, b in enumerate(boards):
         nm = b.get("name", f"Board {i + 1}")
-        tabs.append(f"[{i + 1}:{nm}*]" if i == b_idx else f" {i + 1}:{nm} ")
+        t_str = f"[{i + 1}:{nm}*]" if i == b_idx else f" {i + 1}:{nm} "
+        if bx + len(t_str) < w - 2:
+            safe_addstr(stdscr, top, bx, t_str, (curses.color_pair(9) | curses.A_BOLD) if i == b_idx else bar_attr)
+            register_hitbox(top, bx, top, bx + len(t_str) - 1, "wall_tab", i)
+            bx += len(t_str) + 1
+    grid_lbl = f"│ GRID:{cols}x{rows_n} │ "
+    if bx + len(grid_lbl) < w - 2:
+        safe_addstr(stdscr, top, bx, grid_lbl, bar_attr)
+        bx += len(grid_lbl)
     if kiosk:
-        clk = time.strftime("%H:%M:%S")
-        banner = f" {clk} │ {' '.join(tabs)} │ GRID:{cols}x{rows_n} │ {L('K/ESC: Exit Kiosk  [/]: Switch  1-9: Toggle', 'K/ESC: Avslutt Kiosk  [/]: Bytt  1-9: Toggle')} "
+        k_btns = [("kiosk", L("[K:Exit Kiosk]", "[K:Avslutt Kiosk]")), ("edit", L("[e:Edit]", "[e:Rediger]"))]
     else:
-        banner = f" PANEL: HA-WALL-3270 │ {' '.join(tabs)} │ GRID: {cols}x{rows_n} │ {L('e:Edit b:Boards K:Kiosk [/]:Switch', 'e:Rediger b:Boards K:Kiosk [/]:Bytt')} "
-    safe_addstr(stdscr, top, 0, banner.ljust(max(1, w - 1)), curses.color_pair(8) | curses.A_BOLD)
+        k_btns = [("edit", L("[e:Edit]", "[e:Rediger]")), ("boards", L("[b:Boards]", "[b:Boards]")), ("kiosk", L("[K:Kiosk]", "[K:Kiosk]"))]
+    for b_id, b_lbl in k_btns:
+        if bx + len(b_lbl) < w - 1:
+            safe_addstr(stdscr, top, bx, b_lbl, bar_attr)
+            register_hitbox(top, bx, top, bx + len(b_lbl) - 1, "wall_btn", b_id)
+            bx += len(b_lbl) + 1
 
     state["wall_selected"] = max(0, min(state["wall_selected"], len(tiles) - 1))
     body_top = top + 1
-    avail_h = max(6, bottom - body_top)
-    card_h = max(5, avail_h // max(1, rows_n))
-    card_w = max(18, (w - 1) // max(1, cols))
+    avail_h = max(3, bottom - body_top + 1)
+    avail_w = max(12, w)
     menu_active = (not kiosk) and (state["active_panel"] == 4)
 
     primary_entities = []
     for idx, tile in enumerate(tiles):
         r_idx = idx // cols
         c_idx = idx % cols
-        y1 = body_top + r_idx * card_h
-        y2 = min(bottom, y1 + card_h - 1) if r_idx < rows_n - 1 else bottom
-        x1 = c_idx * card_w
-        x2 = min(w - 2, x1 + card_w - 2) if c_idx < cols - 1 else (w - 1)
-        if y2 <= y1 + 2 or x2 <= x1 + 8:
+        y1 = body_top + (r_idx * avail_h) // rows_n
+        y2 = (body_top + ((r_idx + 1) * avail_h) // rows_n - 1) if r_idx < rows_n - 1 else bottom
+        x1 = (c_idx * avail_w) // cols
+        x2 = (((c_idx + 1) * avail_w) // cols - 1) if c_idx < cols - 1 else (w - 1)
+        if y2 <= y1 + 1 or x2 <= x1 + 5:
             primary_entities.append(None)
             continue
+        register_hitbox(y1, x1, y2, x2, "wall_tile", idx)
 
         is_sel = (not menu_active) and (idx == state["wall_selected"])
         t_ents = tile.get("entities") or []
@@ -4831,8 +6753,9 @@ def draw_wallboard_page(stdscr, state, favorites_list, watch_h=0):
         primary = resolved[0] if resolved else None
         primary_entities.append(primary)
 
-        inner_w = max(6, (x2 - x1) - 3)
-        key_tag = f"[{idx + 1}] " if idx < 9 else ""
+        inner_w = max(4, (x2 - x1) - 3)
+        hk = idx_to_key.get(idx)
+        key_tag = f"[{hk}] " if hk else ""
         if t_mode == "macro":
             mname = tile.get("macro") or ""
             auto_name = f":{mname}" if mname else L("(Macro – press 'e')", "(Makro – trykk 'e')")
@@ -4842,10 +6765,10 @@ def draw_wallboard_page(stdscr, state, favorites_list, watch_h=0):
         else:
             auto_name = (
                 str(primary.get("attributes", {}).get("friendly_name", primary["entity_id"]))
-                if primary else L("(Empty tile – press 'e')", "(Tom rute – trykk 'e')")
+                if primary else L("(Empty – 'e')", "(Tom – 'e')")
             )
         t_title = f"{key_tag}{tile.get('title') or auto_name}"
-        draw_box(stdscr, y1, x1, y2, x2, t_title[: max(6, inner_w)], 3 if is_sel else 1, bold=is_sel)
+        draw_box(stdscr, y1, x1, y2, x2, t_title[: max(4, inner_w)], 3 if is_sel else 1, bold=is_sel)
 
         inner_h = (y2 - y1) - 1
         if t_mode == "macro":
@@ -4864,7 +6787,7 @@ def draw_wallboard_page(stdscr, state, favorites_list, watch_h=0):
             continue
 
         if not t_ents:
-            safe_addstr(stdscr, y1 + 1, x1 + 2, L("Press 'e' to pick", "Trykk 'e' for å velge")[:inner_w], curses.A_DIM)
+            safe_addstr(stdscr, y1 + 1, x1 + 2, L("Press 'e' to edit", "Trykk 'e' for rediger")[:inner_w], curses.A_DIM)
             if inner_h >= 2:
                 safe_addstr(stdscr, y1 + 2, x1 + 2, L("entity / sum / to-do / macro", "entitet / sum / to-do / makro")[:inner_w], curses.A_DIM)
             continue
@@ -4875,7 +6798,9 @@ def draw_wallboard_page(stdscr, state, favorites_list, watch_h=0):
             if not agg:
                 safe_addstr(stdscr, y1 + 1, x1 + 2, L("No numeric values", "Ingen tallverdier")[:inner_w], curses.A_DIM)
             else:
-                st_attr = (curses.color_pair(5) if not is_sel else curses.color_pair(3)) | curses.A_BOLD
+                agg_tint = get_numeric_threshold_bg(agg["value"], tile)
+                agg_bg = fill_tile_status_bg(stdscr, y1, x1, y2, x2, agg_tint, style=board.get("status_bg_style", "fade"))
+                st_attr = (agg_bg if agg_bg is not None else (curses.color_pair(5) if not is_sel else curses.color_pair(3))) | curses.A_BOLD
                 if inner_h >= 4:
                     big_rows = render_big_ascii(agg["text"], max_width=inner_w)
                     if any(big_rows):
@@ -4890,7 +6815,7 @@ def draw_wallboard_page(stdscr, state, favorites_list, watch_h=0):
                 if y2 - 1 > y1 + 1:
                     top_lbl = L("Top", "Høyest")
                     meta_a = f"{op.upper()}({agg['count']}) │ {top_lbl}: {agg['top_name'][:14]} {agg['top_text']}"
-                    safe_addstr(stdscr, y2 - 1, x1 + 2, meta_a[:inner_w], curses.color_pair(7))
+                    safe_addstr(stdscr, y2 - 1, x1 + 2, meta_a[:inner_w], agg_bg if agg_bg is not None else curses.color_pair(7))
             continue
 
         if t_mode == "calendar" and primary and primary["entity_id"].startswith("calendar."):
@@ -4917,33 +6842,29 @@ def draw_wallboard_page(stdscr, state, favorites_list, watch_h=0):
                 if not open_items:
                     safe_addstr(stdscr, y1 + 1, x1 + 2, L("✓ No open items!", "✓ Ingen åpne punkter!")[:inner_w], curses.color_pair(5) | curses.A_BOLD)
                 else:
-                    show_n = max(1, inner_h - 1)
+                    show_n = max(1, inner_h - 1) if inner_h >= 2 else 1
                     for ti, it in enumerate(open_items[:show_n]):
                         summ = str(it.get("summary", ""))
                         safe_addstr(stdscr, y1 + 1 + ti, x1 + 2, f"[ ] {summ}"[:inner_w], curses.color_pair(1))
-                    if len(open_items) > show_n:
+                    if len(open_items) > show_n and inner_h >= 2:
                         safe_addstr(stdscr, y2 - 1, x1 + 2, L(f"+ {len(open_items) - show_n} more open (press 'n')", f"+ {len(open_items) - show_n} flere åpne (trykk 'n')")[:inner_w], curses.color_pair(3))
             continue
 
         if t_mode == "multi" or len(resolved) > 1:
-            max_lines = max(1, inner_h)
-            for mi_i, ent in enumerate(resolved[:max_lines]):
-                fn = str(ent.get("attributes", {}).get("friendly_name", ent["entity_id"]))
-                st = str(ent.get("state", ""))
-                if ent["entity_id"].startswith("media_player."):
-                    m_inf = get_media_player_live_info(ent)
-                    if m_inf and m_inf["summary"] and m_inf["state"] in ("playing", "paused", "buffering"):
-                        fn = f"{fn} · {m_inf['summary']}"
-                live_s = get_live_state_badge(ent, compact=True)
-                u = "" if (ent["entity_id"].startswith("timer.") or get_timestamp_relative_info(ent)) else str(ent.get("attributes", {}).get("unit_of_measurement") or "")
-                st_s = f"[{live_s}{u}]"
-                ln = fn[: max(4, inner_w - len(st_s) - 1)].ljust(max(1, inner_w - len(st_s))) + st_s
-                safe_addstr(stdscr, y1 + 1 + mi_i, x1 + 2, ln[:inner_w], get_state_color(st))
+            draw_wallboard_multi_items(stdscr, board, tile, y1, x1, y2, x2, inner_w, is_sel=is_sel)
             continue
 
         if not primary:
             safe_addstr(stdscr, y1 + 1, x1 + 2, f"Ukjent: {t_ents[0]}"[:inner_w], curses.color_pair(6))
             continue
+
+        # Valgfri statusrelatert bakgrunn (terskelverdier har prioritet, deretter status/dimmer/RGB)
+        tile_tint = get_numeric_threshold_bg(primary.get("state"), tile)
+        use_dim_ent = None
+        if tile_tint is None and resolve_tile_status_bg_enabled(board, tile):
+            tile_tint = get_entity_status_bg(primary)
+            use_dim_ent = primary
+        t_bg_attr = fill_tile_status_bg(stdscr, y1, x1, y2, x2, tile_tint, style=board.get("status_bg_style", "fade"), entity=use_dim_ent)
 
         eid = primary["entity_id"]
         attrs = primary.get("attributes", {})
@@ -4962,9 +6883,14 @@ def draw_wallboard_page(stdscr, state, favorites_list, watch_h=0):
         meta_reserve = 1 if (tile.get("show_meta", True) and inner_h >= 2) else 0
         usable_h = max(1, inner_h - meta_reserve)
 
+        def _ta(default_attr, bold=False, dim=False):
+            if t_bg_attr is not None:
+                return t_bg_attr | (curses.A_BOLD if bold else 0) | (curses.A_DIM if dim else 0)
+            return default_attr | (curses.A_BOLD if bold else 0) | (curses.A_DIM if dim else 0)
+
         if t_mode == "sparkline":
             val_txt = f"{st}{unit}"
-            safe_addstr(stdscr, y1 + 1, x1 + 2, val_txt[:inner_w], curses.color_pair(5) | curses.A_BOLD)
+            safe_addstr(stdscr, y1 + 1, x1 + 2, val_txt[:inner_w], _ta(curses.color_pair(5), bold=True))
             pts, err = ha_get_history(eid, hours=24)
             nums = []
             for _, sv in pts:
@@ -4974,16 +6900,16 @@ def draw_wallboard_page(stdscr, state, favorites_list, watch_h=0):
                     pass
             if len(nums) >= 2 and inner_h >= 2:
                 sp = build_sparkline(nums, inner_w)
-                safe_addstr(stdscr, y1 + 2, x1 + 2, sp[:inner_w], curses.color_pair(5) | curses.A_BOLD)
+                safe_addstr(stdscr, y1 + 2, x1 + 2, sp[:inner_w], _ta(curses.color_pair(5), bold=True))
                 if inner_h >= 3:
                     mm = f"Min:{min(nums):.1f} Maks:{max(nums):.1f} (24t)"
-                    safe_addstr(stdscr, y1 + 3, x1 + 2, mm[:inner_w], curses.color_pair(7))
+                    safe_addstr(stdscr, y1 + 3, x1 + 2, mm[:inner_w], _ta(curses.color_pair(7)))
             elif inner_h >= 2:
-                safe_addstr(stdscr, y1 + 2, x1 + 2, (err or "Ingen numerisk historikk")[:inner_w], curses.A_DIM)
+                safe_addstr(stdscr, y1 + 2, x1 + 2, (err or "Ingen numerisk historikk")[:inner_w], _ta(curses.color_pair(1), dim=True))
         elif ti_card and ti_card["state"] in ("active", "paused") and ti_card["compact"]:
             t_txt = ti_card["compact"]
             est_w = sum(1 if ch == ":" else 3 for ch in t_txt) + max(0, len(t_txt) - 1)
-            t_attr = (curses.color_pair(5) if ti_card["state"] == "active" else curses.color_pair(3)) | curses.A_BOLD
+            t_attr = _ta(curses.color_pair(5) if ti_card["state"] == "active" else curses.color_pair(3), bold=True)
             if usable_h >= 3 and est_w <= inner_w:
                 big_rows = render_big_ascii(t_txt, max_width=inner_w)
                 for bi, bline in enumerate(big_rows):
@@ -4994,7 +6920,7 @@ def draw_wallboard_page(stdscr, state, favorites_list, watch_h=0):
                     lbl = "PAUSET " if ti_card["state"] == "paused" else ""
                     bar_w = max(6, min(18, inner_w - len(lbl) - 6))
                     sline = f"{lbl}{format_retro_bar(ti_card['frac'], bar_w)} {int(round(ti_card['frac'] * 100))}%"
-                    safe_addstr(stdscr, y1 + 4, x1 + 2, sline[:inner_w], curses.color_pair(7))
+                    safe_addstr(stdscr, y1 + 4, x1 + 2, sline[:inner_w], _ta(curses.color_pair(7)))
             else:
                 ico = "⏱" if ti_card["state"] == "active" else "⏸"
                 badge = f" {ico} {ti_card['text']} "
@@ -5003,15 +6929,15 @@ def draw_wallboard_page(stdscr, state, favorites_list, watch_h=0):
                 if usable_h >= 2 and ti_card["frac"] is not None and y1 + 2 < y2:
                     bar_w = max(6, min(16, inner_w - 6))
                     sline = f"{format_retro_bar(ti_card['frac'], bar_w)} {int(round(ti_card['frac'] * 100))}%"
-                    safe_addstr(stdscr, y1 + 2, x1 + 2, sline[:inner_w], curses.color_pair(7))
+                    safe_addstr(stdscr, y1 + 2, x1 + 2, sline[:inner_w], _ta(curses.color_pair(7)))
         elif mi_card:
             ico = "●" if st == "playing" else ("⏸" if st == "paused" else "○")
             app_part = f" ({mi_card['app_display']})" if mi_card["app_display"] else ""
             head = f"{ico} {st.upper()}{app_part}"
-            safe_addstr(stdscr, y1 + 1, x1 + 2, head[:inner_w], get_state_color(st) | curses.A_BOLD)
+            safe_addstr(stdscr, y1 + 1, x1 + 2, head[:inner_w], _ta(get_state_color(st), bold=True))
             row_cur = y1 + 2
             if mi_card["now_playing"] and row_cur < y2:
-                safe_addstr(stdscr, row_cur, x1 + 2, f"► {mi_card['now_playing']}"[:inner_w], curses.color_pair(3 if is_sel else 1) | curses.A_BOLD)
+                safe_addstr(stdscr, row_cur, x1 + 2, f"► {mi_card['now_playing']}"[:inner_w], _ta(curses.color_pair(3 if is_sel else 1), bold=True))
                 row_cur += 1
             if mi_card["pos_text"] and row_cur < y2:
                 if mi_card["frac"] is not None:
@@ -5019,27 +6945,27 @@ def draw_wallboard_page(stdscr, state, favorites_list, watch_h=0):
                     pline = f"{format_retro_bar(mi_card['frac'], bar_w)} {mi_card['pos_text']}" if inner_w >= len(mi_card["pos_text"]) + 7 else mi_card["pos_text"]
                 else:
                     pline = f"Tid: {mi_card['pos_text']}"
-                safe_addstr(stdscr, row_cur, x1 + 2, pline[:inner_w], curses.color_pair(5) | curses.A_BOLD)
+                safe_addstr(stdscr, row_cur, x1 + 2, pline[:inner_w], _ta(curses.color_pair(5), bold=True))
                 row_cur += 1
             slider = get_entity_slider_info(primary)
             if slider and row_cur < y2 - meta_reserve:
                 _, frac, txt = slider
                 bar_w = max(5, min(12, inner_w - len(txt) - 8))
                 sline = f"Vol: {format_retro_bar(frac, bar_w)} {txt}"
-                safe_addstr(stdscr, row_cur, x1 + 2, sline[:inner_w], curses.color_pair(7))
+                safe_addstr(stdscr, row_cur, x1 + 2, sline[:inner_w], _ta(curses.color_pair(7)))
                 row_cur += 1
             if row_cur > y2 - 1:
                 meta_reserve = 0
         elif ts_card:
             badge = f" ⏱ {ts_card['rel_text'].upper()} "
             cx = x1 + 2 + max(0, (inner_w - len(badge)) // 2)
-            safe_addstr(stdscr, y1 + 1, cx, badge[:inner_w], curses.color_pair(5) | curses.A_BOLD)
+            safe_addstr(stdscr, y1 + 1, cx, badge[:inner_w], _ta(curses.color_pair(5), bold=True))
             if usable_h >= 2 and y1 + 2 < y2:
-                safe_addstr(stdscr, y1 + 2, x1 + 2, ts_card["local_str"][:inner_w], curses.color_pair(7))
+                safe_addstr(stdscr, y1 + 2, x1 + 2, ts_card["local_str"][:inner_w], _ta(curses.color_pair(7)))
         elif is_num and inner_h >= 4:
             big_txt = f"{st}{unit}"
             big_rows = render_big_ascii(big_txt, max_width=inner_w)
-            st_attr = (curses.color_pair(5) if not is_sel else curses.color_pair(3)) | curses.A_BOLD
+            st_attr = _ta(curses.color_pair(5) if not is_sel else curses.color_pair(3), bold=True)
             if any(big_rows):
                 for bi, bline in enumerate(big_rows):
                     if y1 + 1 + bi < y2:
@@ -5050,18 +6976,18 @@ def draw_wallboard_page(stdscr, state, favorites_list, watch_h=0):
         else:
             st_up = st.upper()
             badge = f" ● {st_up}{unit} " if st.lower() in ("on", "playing", "open", "home", "heating", "unlocked", "active") else f" ○ {st_up}{unit} "
-            st_attr = get_state_color(st) | curses.A_BOLD
+            st_attr = _ta(get_state_color(st), bold=True)
             cx = x1 + 2 + max(0, (inner_w - len(badge)) // 2)
             safe_addstr(stdscr, y1 + 1, cx, badge[:inner_w], st_attr)
             slider = get_entity_slider_info(primary)
             if slider and y1 + 2 < y2:
                 _, frac, txt = slider
                 sline = f"{format_retro_bar(frac, max(6, min(14, inner_w - 8)))} {txt}"
-                safe_addstr(stdscr, y1 + 2, x1 + 2, sline[:inner_w], curses.color_pair(7))
+                safe_addstr(stdscr, y1 + 2, x1 + 2, sline[:inner_w], _ta(curses.color_pair(7)))
 
         if tile.get("show_meta", True) and meta_reserve > 0 and y2 - 1 > y1 + 1:
             meta = get_tile_extra_meta(primary) or eid
-            safe_addstr(stdscr, y2 - 1, x1 + 2, meta[:inner_w], curses.color_pair(1) | curses.A_DIM)
+            safe_addstr(stdscr, y2 - 1, x1 + 2, meta[:inner_w], _ta(curses.color_pair(1), dim=True))
 
     sel_ent = primary_entities[state["wall_selected"]] if primary_entities else None
     return primary_entities, sel_ent, (board, cols, rows_n, tiles)
@@ -5115,6 +7041,7 @@ def draw_todo_page(stdscr, state, watch_h=0):
             ln = f" {nm[: max(4, iw - len(st_s) - 2)]}".ljust(max(1, iw - len(st_s))) + st_s
             attr = (curses.color_pair(2) | curses.A_BOLD) if (idx == state["todo_list_idx"] and left_act) else (curses.color_pair(3) if idx == state["todo_list_idx"] else curses.color_pair(1))
             safe_addstr(stdscr, body_top + 1 + i, 1, ln[:iw].ljust(iw), attr)
+            register_hitbox(body_top + 1 + i, 1, body_top + 1 + i, left_w - 1, "todo_list", idx)
 
     right_act = (not menu_active) and focus == 1
     items_lbl = L("Items", "Punkter")
@@ -5156,6 +7083,7 @@ def draw_todo_page(stdscr, state, watch_h=0):
                     else:
                         attr = curses.color_pair(1)
                     safe_addstr(stdscr, body_top + 1 + i, right_x + 2, line[:iw_r].ljust(iw_r), attr)
+                    register_hitbox(body_top + 1 + i, right_x + 1, body_top + 1 + i, right_x + right_w - 1, "todo_item", idx)
             if state["todo_feedback"] and bottom - 1 > body_top + 1:
                 safe_addstr(stdscr, bottom - 1, right_x + 2, f"Status: {state['todo_feedback']}"[:iw_r].ljust(iw_r), curses.color_pair(5) | curses.A_BOLD)
 
@@ -9396,7 +11324,7 @@ def draw_help_popup(stdscr):
 # =========================
 # LISTE-POPUP & NEDTREKKSMENY
 # =========================
-def list_popup(stdscr, title, items, initial_index=0, on_highlight=None):
+def list_popup(stdscr, title, items, initial_index=0, on_highlight=None, redraw_bg=True, allow_lr=False):
     if not items:
         return None
     selected = max(0, min(initial_index, len(items) - 1))
@@ -9405,6 +11333,8 @@ def list_popup(stdscr, title, items, initial_index=0, on_highlight=None):
         while True:
             if on_highlight:
                 on_highlight(items[selected])
+            if redraw_bg:
+                redraw_background()
             h, w = stdscr.getmaxyx()
             max_item_len = max(len(str(i)) for i in items)
             width = max(len(title) + 8, min(w - 8, max_item_len + 8))
@@ -9423,7 +11353,12 @@ def list_popup(stdscr, title, items, initial_index=0, on_highlight=None):
                 prefix = "> " if idx == selected else "  "
                 attr = (curses.color_pair(1) | curses.A_BOLD) if idx == selected else curses.color_pair(2)
                 safe_addstr(stdscr, row, x + 2, f"{prefix}{item}"[: width - 4].ljust(width - 4), attr)
-            safe_addstr(stdscr, y + height - 2, x + 2, L("Enter: select | ESC: cancel", "Enter: velg | ESC: avbryt")[: width - 4], curses.color_pair(2) | curses.A_DIM)
+            hint_txt = (
+                L("Enter: select | ←/→: cycle | ESC: done", "Enter: velg | ←/→: bla | ESC: ferdig")
+                if allow_lr
+                else L("Enter: select | ESC: cancel", "Enter: velg | ESC: avbryt")
+            )
+            safe_addstr(stdscr, y + height - 2, x + 2, hint_txt[: width - 4], curses.color_pair(2) | curses.A_DIM)
             stdscr.refresh()
 
             key = stdscr.getch()
@@ -9431,6 +11366,10 @@ def list_popup(stdscr, title, items, initial_index=0, on_highlight=None):
                 continue
             if key in (27, ord("q")):
                 return None
+            if allow_lr and key == curses.KEY_LEFT:
+                return ("__LEFT__", items[selected])
+            if allow_lr and key == curses.KEY_RIGHT:
+                return ("__RIGHT__", items[selected])
             if key == curses.KEY_UP:
                 selected = (selected - 1) % len(items)
             elif key == curses.KEY_DOWN:
@@ -9445,11 +11384,59 @@ def list_popup(stdscr, title, items, initial_index=0, on_highlight=None):
                 selected = len(items) - 1
             elif is_enter_key(key):
                 return items[selected]
+            elif key == curses.KEY_MOUSE:
+                try:
+                    _, mx, my, _, bstate = curses.getmouse()
+                    if is_mouse_scroll_up(bstate):
+                        selected = (selected - 1) % len(items)
+                    elif is_mouse_scroll_down(bstate):
+                        selected = (selected + 1) % len(items)
+                    elif is_mouse_left_click(bstate):
+                        if not (x <= mx < x + width and y <= my < y + height):
+                            return None
+                        if y + 2 <= my < y + 2 + max_visible:
+                            c_idx = start + (my - (y + 2))
+                            if 0 <= c_idx < len(items):
+                                return items[c_idx]
+                except curses.error:
+                    pass
     finally:
         stdscr.timeout(UI_REFRESH_MS)
 
 
-def dropdown_menu(stdscr, anchor_x, top_y, items, initial_index=0, on_highlight=None):
+def pick_setting_option(stdscr, title, options, current_value, config_key=None, live_preview=False):
+    """Viser en ren valgliste med ● på aktiv verdi (og valgfri live-forhåndsvisning i bakgrunnen)."""
+    if not options:
+        return None
+    vals = [v for v, _ in options]
+    init_idx = vals.index(current_value) if current_value in vals else 0
+    labels = [f"{'● ' if v == current_value else '  '}{lbl}" for v, lbl in options]
+    lbl_to_val = {lbl: v for lbl, (v, _) in zip(labels, options)}
+    orig_val = config.get(config_key) if (live_preview and config_key) else None
+
+    def _on_hl(item):
+        if live_preview and config_key and item in lbl_to_val:
+            config[config_key] = lbl_to_val[item]
+
+    picked = list_popup(
+        stdscr,
+        title,
+        labels,
+        initial_index=init_idx,
+        on_highlight=(_on_hl if (live_preview and config_key) else None),
+    )
+    if picked is None:
+        if live_preview and config_key:
+            config[config_key] = orig_val
+            redraw_background(stdscr, refresh=True)
+        return None
+    chosen = lbl_to_val.get(picked)
+    if config_key and chosen is not None:
+        config[config_key] = chosen
+    return chosen
+
+
+def dropdown_menu(stdscr, anchor_x, top_y, items, initial_index=0, on_highlight=None, redraw_bg=True):
     if not items:
         return None
     selected = max(0, min(initial_index, len(items) - 1))
@@ -9458,6 +11445,8 @@ def dropdown_menu(stdscr, anchor_x, top_y, items, initial_index=0, on_highlight=
         while True:
             if on_highlight:
                 on_highlight(items[selected])
+            if redraw_bg:
+                redraw_background()
             h, w = stdscr.getmaxyx()
             max_item_len = max(len(str(i)) for i in items)
             width = min(max(22, max_item_len + 6), max(20, w - 4))
@@ -9491,13 +11480,18 @@ def dropdown_menu(stdscr, anchor_x, top_y, items, initial_index=0, on_highlight=
                 return items[selected]
             elif key == curses.KEY_MOUSE:
                 try:
-                    _, mx, my, _, _ = curses.getmouse()
-                    if x < mx < x + width - 1 and y < my < y + height - 1:
-                        clicked_idx = start + (my - (y + 1))
-                        if 0 <= clicked_idx < len(items):
-                            return items[clicked_idx]
-                    else:
-                        return None
+                    _, mx, my, _, bstate = curses.getmouse()
+                    if is_mouse_scroll_up(bstate):
+                        selected = (selected - 1) % len(items)
+                    elif is_mouse_scroll_down(bstate):
+                        selected = (selected + 1) % len(items)
+                    elif is_mouse_left_click(bstate):
+                        if x < mx < x + width - 1 and y < my < y + height - 1:
+                            clicked_idx = start + (my - (y + 1))
+                            if 0 <= clicked_idx < len(items):
+                                return items[clicked_idx]
+                        else:
+                            return None
                 except curses.error:
                     pass
     finally:
@@ -9899,6 +11893,7 @@ def input_popup(stdscr, title, prompt, initial_value="", max_len=120, secret=Fal
     try:
         while True:
             h, w = stdscr.getmaxyx()
+            redraw_background()
             width = min(max(54, len(prompt) + 10), max(28, w - 6))
             height = 8
             x = max(0, (w - width) // 2)
@@ -10289,13 +12284,13 @@ def build_view_menu_items():
     on_s, off_s = L("On", "På"), L("Off", "Av")
     lines_w = L("lines", "linjer")
     return [
-        ("border_style", f"{L('Border style    ', 'Rammestil       ')}: {border_lbl}"),
-        ("header_style", f"{L('Header bar      ', 'Topplinje       ')}: {header_lbl}"),
-        ("footer_style", f"{L('Footer bar      ', 'Bunnlinje       ')}: {footer_lbl}"),
+        ("border_style", f"{L('Border style    ', 'Rammestil       ')}: {border_lbl} ▸"),
+        ("header_style", f"{L('Header bar      ', 'Topplinje       ')}: {header_lbl} ▸"),
+        ("footer_style", f"{L('Footer bar      ', 'Bunnlinje       ')}: {footer_lbl} ▸"),
         ("show_live_log", f"{L('Live log        ', 'Live-logg       ')}: {on_s if config['show_live_log'] else off_s} ({config['live_log_lines']} {lines_w})"),
-        ("live_log_lines", f"{L('Log height      ', 'Logg-høyde      ')}: {config['live_log_lines']} {lines_w}"),
-        ("entity_display", f"{L('Entity display  ', 'Enhetsvisning   ')}: {disp_lbl}"),
-        ("entity_sort", f"{L('Sorting         ', 'Sortering       ')}: {sort_lbl}"),
+        ("live_log_lines", f"{L('Log height      ', 'Logg-høyde      ')}: {config['live_log_lines']} {lines_w} ▸"),
+        ("entity_display", f"{L('Entity display  ', 'Enhetsvisning   ')}: {disp_lbl} ▸"),
+        ("entity_sort", f"{L('Sorting         ', 'Sortering       ')}: {sort_lbl} ▸"),
         ("all_domains", f"{L('Domain list     ', 'Domene-liste    ')}: {L('All from HA', 'Alle fra HA') if config['all_domains'] else L(f'Standard ({len(DOMAINS)})', f'Standard ({len(DOMAINS)})')}"),
         ("hide_empty_domains", f"{L('Hide empty dom. ', 'Skjul tomme dom.')}: {on_s if config['hide_empty_domains'] else off_s}"),
         ("state_color_entities", f"{L('Color Entities  ', 'Farge Enheter   ')}: {on_s if config['state_color_entities'] == 'colored' else off_s}"),
@@ -10303,15 +12298,18 @@ def build_view_menu_items():
         ("watch_beep", f"{L('Watch beep      ', 'Watch-lydvarsel ')}: {on_s if config['watch_beep'] else off_s}"),
         ("boot_screen", f"{L('Boot sequence   ', 'Boot-sekvens    ')}: {on_s if config['boot_screen'] else off_s}"),
         ("start_read_only", f"{L('Start Read-Only ', 'Start Read-Only ')}: {on_s if config['start_read_only'] else off_s}"),
-        ("auto_lock_minutes", f"{L('Auto-lock (RO)  ', 'Auto-lås (RO)   ')}: {al_lbl}"),
-        ("start_page", f"{L('Start page      ', 'Startside       ')}: {start_lbl}"),
+        ("auto_lock_minutes", f"{L('Auto-lock (RO)  ', 'Auto-lås (RO)   ')}: {al_lbl} ▸"),
+        ("status_bg_opacity", f"{L('Status bg fade  ', 'Status-bakgr. % ')}: {config.get('status_bg_opacity', 40)}% ▸"),
+        ("start_page", f"{L('Start page      ', 'Startside       ')}: {start_lbl} ▸"),
     ]
 
 
 def handle_top_menu_action(stdscr, active_menu_index, state, current_entity=None):
     direct_pages = {"console": "console", "inspector": "inspector", "sysmon": "sysmon", "wallboard": "wallboard", "todo": "todo"}
+    view_init_idx = 0
 
     while True:
+        state["active_menu_index"] = active_menu_index
         mkey = MENU_KEYS[active_menu_index]
         anchor_x = get_menu_anchor_x(active_menu_index)
         menu_top = get_content_top()
@@ -10372,12 +12370,11 @@ def handle_top_menu_action(stdscr, active_menu_index, state, current_entity=None
                 tname = label_to_theme.get(item)
                 if tname in THEMES:
                     apply_theme(stdscr, tname, force=True)
-                    draw_header(stdscr, state["page"])
-                    draw_menu_bar(stdscr, active_menu_index, "menu", state["page"])
 
             on_highlight = _preview_theme
         elif mkey == "view":
             action_pairs = build_view_menu_items()
+            init_idx = max(0, min(view_init_idx, len(action_pairs) - 1))
         elif mkey == "log":
             cur = config.get("log_mode", "C")
             action_pairs = [
@@ -10424,19 +12421,15 @@ def handle_top_menu_action(stdscr, active_menu_index, state, current_entity=None
 
         if choice == "__LEFT__":
             active_menu_index = (active_menu_index - 1) % len(MENU_KEYS)
-            draw_menu_bar(stdscr, active_menu_index, "menu", state["page"])
-            stdscr.refresh()
+            state["active_menu_index"] = active_menu_index
+            redraw_background(stdscr, refresh=True)
             if MENU_KEYS[active_menu_index] in (*direct_pages.keys(), "help"):
                 return active_menu_index
-            continue
-        if choice == "__RIGHT__":
-            active_menu_index = (active_menu_index + 1) % len(MENU_KEYS)
-            draw_menu_bar(stdscr, active_menu_index, "menu", state["page"])
-            stdscr.refresh()
             if MENU_KEYS[active_menu_index] in (*direct_pages.keys(), "help"):
                 return active_menu_index
             continue
         if choice is None:
+            redraw_background(stdscr, refresh=True)
             return active_menu_index
 
         act = label_to_act.get(choice, "")
@@ -10561,20 +12554,64 @@ def handle_top_menu_action(stdscr, active_menu_index, state, current_entity=None
             state["active_panel"] = state["prev_panel"]
 
         elif mkey == "view":
+            view_init_idx = sub_items.index(choice) if choice in sub_items else 0
+            lines_w = L("lines", "linjer")
             if act == "border_style":
-                config["border_style"] = cycle_option(config["border_style"], BORDER_STYLE_OPTIONS)
+                pick_setting_option(
+                    stdscr,
+                    L("Border Style", "Rammestil"),
+                    [("single", L("Single (DOS)", "Enkel (DOS)")), ("double", L("Double (IBM 3270)", "Dobbel (IBM 3270)")), ("ascii", "ASCII (+-|)")],
+                    config["border_style"],
+                    config_key="border_style",
+                    live_preview=True,
+                )
             elif act == "header_style":
-                config["header_style"] = cycle_option(config["header_style"], HEADER_STYLE_OPTIONS)
+                pick_setting_option(
+                    stdscr,
+                    L("Header Bar", "Topplinje"),
+                    [("classic", L("Classic (3 lines)", "Klassisk (3 linjer)")), ("compact", L("Compact (1 line)", "Kompakt (1 linje)"))],
+                    config["header_style"],
+                    config_key="header_style",
+                    live_preview=True,
+                )
             elif act == "footer_style":
-                config["footer_style"] = cycle_option(config["footer_style"], FOOTER_STYLE_OPTIONS)
+                pick_setting_option(
+                    stdscr,
+                    L("Footer Bar", "Bunnlinje"),
+                    [("two_line", L("Status + Hotkeys", "Status + Taster")), ("compact", L("Hotkeys only", "Kun taster"))],
+                    config["footer_style"],
+                    config_key="footer_style",
+                    live_preview=True,
+                )
             elif act == "show_live_log":
                 config["show_live_log"] = not config["show_live_log"]
             elif act == "live_log_lines":
-                config["live_log_lines"] = cycle_option(config["live_log_lines"], LOG_LINES_OPTIONS)
+                pick_setting_option(
+                    stdscr,
+                    L("Live Log Height", "Logg-høyde"),
+                    [(n, f"{n} {lines_w}") for n in LOG_LINES_OPTIONS],
+                    config["live_log_lines"],
+                    config_key="live_log_lines",
+                    live_preview=True,
+                )
             elif act == "entity_display":
-                config["entity_display"] = cycle_option(config["entity_display"], ENTITY_DISPLAY_OPTIONS)
+                pick_setting_option(
+                    stdscr,
+                    L("Entity Display", "Enhetsvisning"),
+                    [("name", L("Name", "Navn")), ("id", "Entity ID"), ("both", L("Name + ID", "Navn + ID"))],
+                    config["entity_display"],
+                    config_key="entity_display",
+                    live_preview=True,
+                )
             elif act == "entity_sort":
-                config["entity_sort"] = cycle_option(config["entity_sort"], ENTITY_SORT_OPTIONS)
+                pick_setting_option(
+                    stdscr,
+                    L("Entity Sorting", "Sortering"),
+                    [("name", L("Name (A-Z)", "Navn (A-Å)")), ("state", L("State (Active first)", "Status (På først)")), ("id", "Entity ID")],
+                    config["entity_sort"],
+                    config_key="entity_sort",
+                    live_preview=True,
+                )
             elif act == "all_domains":
                 config["all_domains"] = not config["all_domains"]
             elif act == "hide_empty_domains":
@@ -10590,11 +12627,46 @@ def handle_top_menu_action(stdscr, active_menu_index, state, current_entity=None
             elif act == "start_read_only":
                 config["start_read_only"] = not config["start_read_only"]
             elif act == "auto_lock_minutes":
-                config["auto_lock_minutes"] = cycle_option(config["auto_lock_minutes"], AUTO_LOCK_OPTIONS)
+                pick_setting_option(
+                    stdscr,
+                    L("Auto-Lock Read-Only", "Auto-lås Read-Only"),
+                    [(m, L("Off", "Av") if m == 0 else f"{m} min") for m in AUTO_LOCK_OPTIONS],
+                    int(config.get("auto_lock_minutes", 0) or 0),
+                    config_key="auto_lock_minutes",
+                    live_preview=False,
+                )
+            elif act == "status_bg_opacity":
+                pick_setting_option(
+                    stdscr,
+                    L("Status Background Opacity (excludes dimmers)", "Status-bakgrunn styrke (gjelder ikke dimmere)"),
+                    [
+                        (25, L("25% – Subtle / Dim (░)", "25% – Svak / Dus (░)")),
+                        (40, L("40% – Balanced (░, default)", "40% – Balansert (░, standard)")),
+                        (55, L("55% – Clear (▒)", "55% – Tydelig (▒)")),
+                        (75, L("75% – Vivid (▒)", "75% – Kraftig (▒)")),
+                    ],
+                    int(config.get("status_bg_opacity", 40) or 40),
+                    config_key="status_bg_opacity",
+                    live_preview=True,
+                )
             elif act == "start_page":
-                config["start_page"] = cycle_option(config["start_page"], START_PAGE_OPTIONS)
+                pick_setting_option(
+                    stdscr,
+                    L("Start Page", "Startside"),
+                    [
+                        ("last", L("Remember last", "Husk siste")),
+                        ("console", L("Console", "Konsoll")),
+                        ("inspector", L("Inspector", "Inspektør")),
+                        ("sysmon", "SysMon"),
+                        ("wallboard", "Wallboard"),
+                        ("todo", "To-Do"),
+                    ],
+                    config["start_page"],
+                    config_key="start_page",
+                    live_preview=False,
+                )
             save_config()
-            state["active_panel"] = state["prev_panel"]
+            continue
 
         elif mkey == "log":
             if act == "full_log":
@@ -10656,14 +12728,25 @@ def handle_top_menu_action(stdscr, active_menu_index, state, current_entity=None
 # MAIN-LOOP
 # =========================
 def main(stdscr, force_setup=False, start_page_override=None, cli_profile=None, force_readonly=False, cli_lang=None):
-    global watch_pending_beep
+    global watch_pending_beep, _SCREEN_REDRAW_CB, _FORCE_FULL_REPAINT
     curses.curs_set(0)
     curses.start_color()
     curses.use_default_colors()
     try:
-        curses.mousemask(curses.BUTTON1_CLICKED | curses.BUTTON1_PRESSED)
+        mm = (
+            curses.BUTTON1_PRESSED
+            | curses.BUTTON1_CLICKED
+            | curses.BUTTON1_DOUBLE_CLICKED
+            | getattr(curses, "BUTTON3_PRESSED", 0)
+            | getattr(curses, "BUTTON3_CLICKED", 0)
+            | getattr(curses, "BUTTON4_PRESSED", 0x10000)
+            | getattr(curses, "BUTTON5_PRESSED", 0x200000)
+        )
+        curses.mousemask(mm)
+        curses.mouseinterval(0)
     except curses.error:
         pass
+    _FORCE_FULL_REPAINT = True
 
     cfg_loaded = load_config()
     load_wallboards()
@@ -10771,6 +12854,75 @@ def main(stdscr, force_setup=False, start_page_override=None, cli_profile=None, 
     }
     favorites_list = list(config.get("favorites", []))
 
+    def render_main_screen(apply_cfg_theme=True):
+        global _FORCE_FULL_REPAINT
+        c_ents, c_ent, m_det, lay, v_doms = [], None, 0, {}, list(DOMAINS)
+        i_ents, i_flds, m_attr = [], [], 0
+        s_data, s_extra = {}, {}
+        w_cards, w_meta = [], None
+        t_lists, c_tlist, t_items = [], None, []
+
+        clear_ui_hitboxes()
+        if apply_cfg_theme:
+            apply_theme(stdscr, config["theme"])
+        stdscr.bkgd(" ", curses.color_pair(1))
+        if _FORCE_FULL_REPAINT:
+            stdscr.clearok(True)
+            _FORCE_FULL_REPAINT = False
+        stdscr.erase()
+        h, w = stdscr.getmaxyx()
+        bg_fill = " " * max(1, w - 1)
+        bg_attr = curses.color_pair(1)
+        for fy in range(h):
+            safe_addstr(stdscr, fy, 0, bg_fill, bg_attr)
+        is_wall_kiosk = (state["page"] == "wallboard") and bool(state.get("wall_kiosk", False))
+        if not is_wall_kiosk:
+            draw_header(stdscr, state["page"])
+            draw_menu_bar(
+                stdscr,
+                state["active_menu_index"],
+                "menu" if state["active_panel"] == 4 else "normal",
+                state["page"],
+            )
+            watch_row = h - get_footer_height() - 1
+            watch_h = draw_watch_bar(stdscr, watch_row)
+        else:
+            watch_h = 0
+
+        if state["page"] == "inspector":
+            i_ents, c_ent, i_flds, m_attr, lay = draw_inspector_page(
+                stdscr, state, favorites_list, watch_h=watch_h
+            )
+            extra = L("SEARCH ACTIVE", "SØK AKTIVT") if state["insp_search_active"] else f"Dom: {L('ALL', 'ALLE') if state['insp_domain'] in ('ALLE', 'ALL') else state['insp_domain']}"
+            draw_footer(stdscr, state["ha_ok"], "inspector", extra_info=extra)
+        elif state["page"] == "sysmon":
+            s_data, s_extra = draw_sysmon_page(stdscr, state, watch_h=watch_h)
+            draw_footer(stdscr, state["ha_ok"], "sysmon", extra_info=state["sysmon_feedback"][:40])
+        elif state["page"] == "wallboard":
+            w_cards, c_ent, w_meta = draw_wallboard_page(stdscr, state, favorites_list, watch_h=watch_h)
+            if not is_wall_kiosk:
+                draw_footer(stdscr, state["ha_ok"], "wallboard", extra_info=state["tso_last_msg"][:40])
+        elif state["page"] == "todo":
+            t_lists, c_tlist, t_items = draw_todo_page(stdscr, state, watch_h=watch_h)
+            c_ent = c_tlist
+            draw_footer(stdscr, state["ha_ok"], "todo", extra_info=state["todo_feedback"][:40])
+        else:
+            (
+                c_ents, c_ent, state["selected_entity_index"],
+                m_det, lay, v_doms,
+            ) = draw_main_panels(
+                stdscr, state["selected_area_index"], state["selected_domain_index"],
+                state["selected_entity_index"], state["active_panel"], state["view_mode"],
+                state["search_term"], favorites_list, state["details_scroll"], watch_h=watch_h,
+            )
+            draw_footer(stdscr, state["ha_ok"], "console", view_mode=state["view_mode"])
+        return (
+            c_ents, c_ent, m_det, lay, v_doms,
+            i_ents, i_flds, m_attr, s_data, s_extra,
+            w_cards, w_meta, t_lists, c_tlist, t_items,
+        )
+
+    _SCREEN_REDRAW_CB = lambda: render_main_screen(apply_cfg_theme=False)
     stdscr.timeout(UI_REFRESH_MS)
 
     try:
@@ -10793,51 +12945,11 @@ def main(stdscr, force_setup=False, start_page_override=None, cli_profile=None, 
             todo_lists, cur_todo_list, todo_items = [], None, []
 
             try:
-                stdscr.erase()
-                apply_theme(stdscr, config["theme"])
-                h, w = stdscr.getmaxyx()
-                is_wall_kiosk = (state["page"] == "wallboard") and bool(state.get("wall_kiosk", False))
-                if not is_wall_kiosk:
-                    draw_header(stdscr, state["page"])
-                    draw_menu_bar(
-                        stdscr,
-                        state["active_menu_index"],
-                        "menu" if state["active_panel"] == 4 else "normal",
-                        state["page"],
-                    )
-                    watch_row = h - get_footer_height() - 1
-                    watch_h = draw_watch_bar(stdscr, watch_row)
-                else:
-                    watch_h = 0
-
-                if state["page"] == "inspector":
-                    insp_ents, current_entity, insp_fields, max_attr_scroll, layout = draw_inspector_page(
-                        stdscr, state, favorites_list, watch_h=watch_h
-                    )
-                    extra = L("SEARCH ACTIVE", "SØK AKTIVT") if state["insp_search_active"] else f"Dom: {L('ALL', 'ALLE') if state['insp_domain'] in ('ALLE', 'ALL') else state['insp_domain']}"
-                    draw_footer(stdscr, state["ha_ok"], "inspector", extra_info=extra)
-                elif state["page"] == "sysmon":
-                    sysmon_data, sysmon_extra = draw_sysmon_page(stdscr, state, watch_h=watch_h)
-                    draw_footer(stdscr, state["ha_ok"], "sysmon", extra_info=state["sysmon_feedback"][:40])
-                elif state["page"] == "wallboard":
-                    wall_cards, current_entity, wall_meta = draw_wallboard_page(stdscr, state, favorites_list, watch_h=watch_h)
-                    if not is_wall_kiosk:
-                        draw_footer(stdscr, state["ha_ok"], "wallboard", extra_info=state["tso_last_msg"][:40])
-                elif state["page"] == "todo":
-                    todo_lists, cur_todo_list, todo_items = draw_todo_page(stdscr, state, watch_h=watch_h)
-                    current_entity = cur_todo_list
-                    draw_footer(stdscr, state["ha_ok"], "todo", extra_info=state["todo_feedback"][:40])
-                else:
-                    (
-                        current_entities, current_entity, state["selected_entity_index"],
-                        max_details_scroll, layout, visible_domains,
-                    ) = draw_main_panels(
-                        stdscr, state["selected_area_index"], state["selected_domain_index"],
-                        state["selected_entity_index"], state["active_panel"], state["view_mode"],
-                        state["search_term"], favorites_list, state["details_scroll"], watch_h=watch_h,
-                    )
-                    draw_footer(stdscr, state["ha_ok"], "console", view_mode=state["view_mode"])
-
+                (
+                    current_entities, current_entity, max_details_scroll, layout, visible_domains,
+                    insp_ents, insp_fields, max_attr_scroll, sysmon_data, sysmon_extra,
+                    wall_cards, wall_meta, todo_lists, cur_todo_list, todo_items,
+                ) = render_main_screen(apply_cfg_theme=True)
                 stdscr.refresh()
             except curses.error:
                 time.sleep(0.05)
@@ -10868,14 +12980,69 @@ def main(stdscr, force_setup=False, start_page_override=None, cli_profile=None, 
                 continue
 
             key = stdscr.getch()
-            if key == -1 or key == curses.KEY_RESIZE:
+            if key == -1:
+                continue
+            if key == curses.KEY_RESIZE:
+                _FORCE_FULL_REPAINT = True
                 continue
 
-            # --- MUS-HÅNDTERING ---
+            # --- MUS- OG TOUCH-HÅNDTERING (HELE UI) ---
             if key == curses.KEY_MOUSE:
+                synthesized_key = None
                 try:
-                    _, mx, my, _, _ = curses.getmouse()
-                    if my == get_menu_row():
+                    _, mx, my, _, bstate = curses.getmouse()
+                    scroll_up = is_mouse_scroll_up(bstate)
+                    scroll_dn = is_mouse_scroll_down(bstate)
+                    right_clk = is_mouse_right_click(bstate)
+                    left_clk = is_mouse_left_click(bstate)
+
+                    # Scrollhjul på aktiv side
+                    if scroll_up or scroll_dn:
+                        step = -1 if scroll_up else 1
+                        if state["page"] == "wallboard" and wall_cards:
+                            state["wall_selected"] = (state["wall_selected"] + step) % len(wall_cards)
+                        elif state["page"] == "inspector" and layout:
+                            if mx <= layout["left_w"] and insp_ents:
+                                state["insp_selected_idx"] = max(0, min(len(insp_ents) - 1, state["insp_selected_idx"] + step))
+                                state["insp_entity_id"] = insp_ents[state["insp_selected_idx"]]["entity_id"]
+                                state["insp_field_idx"], state["insp_attr_scroll"] = 0, 0
+                            elif my > layout["form_bottom"]:
+                                state["insp_attr_scroll"] = max(0, min(max_attr_scroll, state["insp_attr_scroll"] + step * 2))
+                            elif insp_fields:
+                                state["insp_field_idx"] = (state["insp_field_idx"] + step) % len(insp_fields)
+                        elif state["page"] == "todo":
+                            if state["todo_focus"] == 0 and todo_lists:
+                                state["todo_list_idx"] = max(0, min(len(todo_lists) - 1, state["todo_list_idx"] + step))
+                                state["todo_item_idx"] = 0
+                            elif todo_items:
+                                state["todo_item_idx"] = max(0, min(len(todo_items) - 1, state["todo_item_idx"] + step))
+                        elif state["page"] == "sysmon":
+                            sf = state["sysmon_focus"]
+                            lens = [len(sysmon_data.get("unavailable", [])), len(sysmon_extra.get("bat_alert_items", [])), len(sysmon_data.get("dom_stats", [])), len(get_sysmon_actions())]
+                            if lens[sf] > 0:
+                                state["sysmon_idx"][sf] = max(0, min(lens[sf] - 1, state["sysmon_idx"][sf] + step))
+                        elif state["page"] == "console" and layout:
+                            for pid, px1, px2 in layout.get("panels", []):
+                                if px1 <= mx <= px2:
+                                    if pid == 0:
+                                        al = get_areas_with_all()
+                                        if al:
+                                            state["selected_area_index"] = max(0, min(len(al) - 1, state["selected_area_index"] + step))
+                                    elif pid == 1 and visible_domains:
+                                        state["selected_domain_index"] = max(0, min(len(visible_domains) - 1, state["selected_domain_index"] + step))
+                                    elif pid == 2 and current_entities:
+                                        state["selected_entity_index"] = max(0, min(len(current_entities) - 1, state["selected_entity_index"] + step))
+                                    elif pid == 3:
+                                        state["details_scroll"] = max(0, min(max_details_scroll, state["details_scroll"] + step * 2))
+                                    break
+                        continue
+
+                    if not (left_clk or right_clk):
+                        continue
+
+                    # 1) Toppmeny-linje (når ikke i Kiosk-modus)
+                    if (not (state["page"] == "wallboard" and state.get("wall_kiosk"))) and my == get_menu_row():
+                        hit_m = False
                         for x1, x2, idx in menu_hitboxes:
                             if x1 <= mx <= x2:
                                 if state["active_panel"] != 4:
@@ -10885,8 +13052,94 @@ def main(stdscr, force_setup=False, start_page_override=None, cli_profile=None, 
                                 draw_menu_bar(stdscr, idx, "menu", state["page"])
                                 stdscr.refresh()
                                 state["active_menu_index"] = handle_top_menu_action(stdscr, idx, state, current_entity)
+                                _FORCE_FULL_REPAINT = True
+                                hit_m = True
                                 break
-                    elif state["page"] == "inspector" and layout:
+                        if hit_m:
+                            continue
+
+                    # 2) Globale registrerte hitboxes (Wallboard ruter/faner/knapper, bunnlinje, Konsoll-knapper, To-Do, SysMon)
+                    hb_kind, hb_val = find_hitbox(my, mx)
+                    if hb_kind == "wall_tile" and wall_meta:
+                        state["wall_selected"] = hb_val
+                        if right_clk:
+                            wallboard_edit_tile_dialog(stdscr, wall_meta[0], hb_val)
+                        else:
+                            execute_wallboard_tile_action(stdscr, state, wall_meta[0], hb_val, trigger="click")
+                        _FORCE_FULL_REPAINT = True
+                        continue
+                    if hb_kind == "wall_tab":
+                        boards = wallboards_data.get("boards", [])
+                        if 0 <= hb_val < len(boards):
+                            wallboards_data["active_board"] = hb_val
+                            state["wall_selected"] = 0
+                            save_wallboards()
+                            _FORCE_FULL_REPAINT = True
+                        continue
+                    if hb_kind == "wall_btn" and wall_meta:
+                        if hb_val == "edit":
+                            wallboard_edit_tile_dialog(stdscr, wall_meta[0], state["wall_selected"])
+                        elif hb_val == "boards":
+                            wallboard_manage_boards_dialog(stdscr, state, favorites_list)
+                        elif hb_val == "kiosk":
+                            state["wall_kiosk"] = not state.get("wall_kiosk", False)
+                        _FORCE_FULL_REPAINT = True
+                        continue
+                    if hb_kind == "console_btn" and current_entity:
+                        if hb_val == "toggle":
+                            ha_toggle(current_entity)
+                            ha_get_single_state(current_entity["entity_id"])
+                        elif hb_val == "control":
+                            res = crt_touch_control_popup(stdscr, current_entity)
+                            if res == "__INSPECT__":
+                                state["insp_entity_id"] = current_entity["entity_id"]
+                                state["page"] = "inspector"
+                            else:
+                                ha_get_single_state(current_entity["entity_id"])
+                            _FORCE_FULL_REPAINT = True
+                        elif hb_val == "inspector":
+                            state["insp_entity_id"] = current_entity["entity_id"]
+                            state["page"] = "inspector"
+                        elif hb_val == "fav":
+                            synthesized_key = ord("f")
+                        if synthesized_key is None:
+                            continue
+                    if hb_kind == "todo_list":
+                        state["todo_focus"] = 0
+                        state["todo_list_idx"] = hb_val
+                        state["todo_item_idx"] = 0
+                        continue
+                    if hb_kind == "todo_item" and cur_todo_list and 0 <= hb_val < len(todo_items):
+                        state["todo_focus"] = 1
+                        state["todo_item_idx"] = hb_val
+                        it = todo_items[hb_val]
+                        ref = it.get("uid") or it.get("summary")
+                        new_st = "needs_action" if it.get("status") == "completed" else "completed"
+                        if ha_todo_update_item(cur_todo_list["entity_id"], ref, status=new_st):
+                            state["todo_feedback"] = f"{L('Completed', 'Fullført') if new_st == 'completed' else L('Reopened', 'Gjenåpnet')}: {it.get('summary', '')}"
+                        continue
+                    if hb_kind == "sysmon_item":
+                        p_idx, r_idx = hb_val
+                        same_sel = (state["sysmon_focus"] == p_idx and state["sysmon_idx"][p_idx] == r_idx)
+                        state["sysmon_focus"] = p_idx
+                        state["sysmon_idx"][p_idx] = r_idx
+                        if same_sel or p_idx == 3:
+                            execute_sysmon_enter(stdscr, state, sysmon_data, sysmon_extra)
+                        continue
+                    if hb_kind == "footer_key":
+                        fk_map = {
+                            ":": ord(":"), "K": ord("K"), "[/]": ord("]"), "e": ord("e"), "b": ord("b"),
+                            "Space": ord(" "), "Enter": 10, "n": ord("n"), "m": ord("m"), "q": ord("q"),
+                            "i": ord("i"), "w": ord("w"), "y": ord("y"), "s": ord("s"), "o": ord("o"),
+                            "g": ord("g"), "L": ord("L"), "r": ord("r"), "R": ord("R"), "S": ord("S"),
+                            "j": ord("j"), "v": ord("v"), "x": ord("x"), "a": ord("a"), "d": ord("d"),
+                            "E": ord("E"), "A": ord("A"), "F3/i": ord("i"), "F2/": ord("/"),
+                            "b/B": ord("B"), "Tab": 9, "+/-": ord("+"),
+                        }
+                        synthesized_key = fk_map.get(hb_val)
+
+                    # 3) Side-spesifikk panel-klikk (Inspektør / Konsoll)
+                    if synthesized_key is None and state["page"] == "inspector" and layout:
                         if mx <= layout["left_w"]:
                             state["active_panel"], state["insp_focus"] = 0, 0
                             if my == layout["search_row"]:
@@ -10907,9 +13160,14 @@ def main(stdscr, force_setup=False, start_page_override=None, cli_profile=None, 
                                     f_idx = my - layout["field_top"]
                                     if 0 <= f_idx < len(insp_fields):
                                         state["insp_field_idx"] = f_idx
+                                        if current_entity:
+                                            state["insp_feedback"] = execute_inspector_field(stdscr, current_entity, insp_fields[f_idx])
                             else:
                                 state["insp_focus"] = 2
-                    elif state["page"] == "console" and layout and layout["top"] < my < layout["bottom"]:
+                                if my == layout["form_bottom"] + 1:
+                                    state["insp_data_mode"] = cycle_option(state["insp_data_mode"], INSP_DATA_MODES)
+                                    state["insp_attr_scroll"] = 0
+                    elif synthesized_key is None and state["page"] == "console" and layout and layout["top"] < my < layout["bottom"]:
                         row_offset = my - (layout["top"] + 1)
                         for pid, px1, px2 in layout["panels"]:
                             if px1 <= mx <= px2:
@@ -10930,11 +13188,23 @@ def main(stdscr, force_setup=False, start_page_override=None, cli_profile=None, 
                                     start = max(0, state["selected_entity_index"] - max_rows + 1) if state["selected_entity_index"] >= max_rows else 0
                                     idx = start + row_offset
                                     if 0 <= idx < len(current_entities):
+                                        already_sel = (idx == state["selected_entity_index"])
                                         state["selected_entity_index"], state["details_scroll"] = idx, 0
+                                        if already_sel or (bstate & getattr(curses, "BUTTON1_DOUBLE_CLICKED", 0)):
+                                            target_e = current_entities[idx]
+                                            res = crt_touch_control_popup(stdscr, target_e)
+                                            if res == "__INSPECT__":
+                                                state["insp_entity_id"] = target_e["entity_id"]
+                                                state["page"] = "inspector"
+                                            else:
+                                                ha_get_single_state(target_e["entity_id"])
+                                            _FORCE_FULL_REPAINT = True
                                 break
                 except curses.error:
                     pass
-                continue
+                if synthesized_key is None:
+                    continue
+                key = synthesized_key
 
             # --- GLOBALE HURTIGTASTER (ALLE 4 SIDER) ---
             if key in (ord("q"), curses.KEY_F10):
@@ -11241,8 +13511,8 @@ def main(stdscr, force_setup=False, start_page_override=None, cli_profile=None, 
             # --- WALLBOARD-SIDEN ---
             if state["page"] == "wallboard":
                 cols = wall_meta[1] if wall_meta else 3
-                tiles_cur = wall_meta[3] if wall_meta else []
                 total_tiles = len(wall_cards)
+                board_cur = wall_meta[0] if wall_meta else None
                 if key == ord("K"):
                     state["wall_kiosk"] = not state.get("wall_kiosk", False)
                 elif key == 27 and state.get("wall_kiosk"):
@@ -11259,27 +13529,12 @@ def main(stdscr, force_setup=False, start_page_override=None, cli_profile=None, 
                         wallboards_data["active_board"] = (wallboards_data.get("active_board", 0) + 1) % len(boards)
                         state["wall_selected"] = 0
                         save_wallboards()
-                elif key == ord("e") and wall_meta:
-                    wallboard_edit_tile_dialog(stdscr, wall_meta[0], state["wall_selected"])
+                elif key == ord("e") and board_cur is not None:
+                    wallboard_edit_tile_dialog(stdscr, board_cur, state["wall_selected"])
+                    _FORCE_FULL_REPAINT = True
                 elif key == ord("b"):
                     wallboard_manage_boards_dialog(stdscr, state, favorites_list)
-                elif ord("1") <= key <= ord("9"):
-                    idx = key - ord("1")
-                    if 0 <= idx < total_tiles:
-                        state["wall_selected"] = idx
-                        tile_obj = tiles_cur[idx] if idx < len(tiles_cur) else {}
-                        ent = wall_cards[idx]
-                        if tile_obj.get("mode") == "macro" and tile_obj.get("macro"):
-                            _, state["tso_last_msg"] = execute_macro(stdscr, tile_obj["macro"], state)
-                        elif tile_obj.get("mode") == "calendar":
-                            calendar_notifications_popup(stdscr)
-                        elif ent:
-                            if ent["entity_id"].startswith("todo."):
-                                state["page"] = "todo"
-                            else:
-                                ha_toggle(ent)
-                                ha_get_single_state(ent["entity_id"])
-                                state["tso_last_msg"] = f"Toggled [{idx + 1}] {ent['entity_id']}" if not is_read_only() else L("LOCKED (Read-Only)", "LÅST (Read-Only)")
+                    _FORCE_FULL_REPAINT = True
                 elif key == curses.KEY_LEFT and total_tiles:
                     state["wall_selected"] = (state["wall_selected"] - 1) % total_tiles
                 elif key == curses.KEY_RIGHT and total_tiles:
@@ -11288,38 +13543,18 @@ def main(stdscr, force_setup=False, start_page_override=None, cli_profile=None, 
                     state["wall_selected"] = max(0, state["wall_selected"] - cols)
                 elif key == curses.KEY_DOWN and total_tiles:
                     state["wall_selected"] = min(total_tiles - 1, state["wall_selected"] + cols)
-                elif key == ord(" "):
-                    tile_obj = tiles_cur[state["wall_selected"]] if state["wall_selected"] < len(tiles_cur) else {}
-                    if tile_obj.get("mode") == "macro" and tile_obj.get("macro"):
-                        _, state["tso_last_msg"] = execute_macro(stdscr, tile_obj["macro"], state)
-                    elif tile_obj.get("mode") == "calendar":
-                        calendar_notifications_popup(stdscr)
-                    elif current_entity:
-                        if current_entity["entity_id"].startswith("todo."):
-                            state["page"] = "todo"
-                        else:
-                            ha_toggle(current_entity)
-                            ha_get_single_state(current_entity["entity_id"])
-                            state["tso_last_msg"] = f"Toggled {current_entity['entity_id']}" if not is_read_only() else L("LOCKED (Read-Only)", "LÅST (Read-Only)")
-                elif is_enter_key(key):
-                    tile_obj = tiles_cur[state["wall_selected"]] if state["wall_selected"] < len(tiles_cur) else {}
-                    if tile_obj.get("mode") == "macro" and tile_obj.get("macro"):
-                        _, state["tso_last_msg"] = execute_macro(stdscr, tile_obj["macro"], state)
-                    elif tile_obj.get("mode") == "calendar":
-                        calendar_notifications_popup(stdscr)
-                    elif current_entity and current_entity["entity_id"].startswith("todo."):
-                        t_lists = get_todo_entities()
-                        for ti, tl in enumerate(t_lists):
-                            if tl["entity_id"] == current_entity["entity_id"]:
-                                state["todo_list_idx"] = ti
-                                break
-                        state["page"] = "todo"
-                    elif current_entity:
-                        state["wall_kiosk"] = False
-                        state["insp_entity_id"] = current_entity["entity_id"]
-                        state["page"] = "inspector"
-                    elif wall_meta:
-                        wallboard_edit_tile_dialog(stdscr, wall_meta[0], state["wall_selected"])
+                elif key == ord(" ") and board_cur is not None:
+                    execute_wallboard_tile_action(stdscr, state, board_cur, state["wall_selected"], trigger="space")
+                elif is_enter_key(key) and board_cur is not None:
+                    execute_wallboard_tile_action(stdscr, state, board_cur, state["wall_selected"], trigger="enter")
+                elif board_cur is not None and 32 <= key <= 126:
+                    k_char = chr(key)
+                    key_to_idx, _ = get_board_hotkey_map(board_cur)
+                    if k_char in key_to_idx:
+                        t_idx = key_to_idx[k_char]
+                        if 0 <= t_idx < total_tiles:
+                            state["wall_selected"] = t_idx
+                            execute_wallboard_tile_action(stdscr, state, board_cur, t_idx, trigger="hotkey")
                 continue
 
             # --- INSPEKTØR-SIDEN (IBM 3270) ---
@@ -11526,7 +13761,7 @@ def main(stdscr, force_setup=False, start_page_override=None, cli_profile=None, 
                 if state["active_panel"] in (0, 1):
                     state["active_panel"], state["prev_panel"] = 2, 2
                 elif state["active_panel"] in (2, 3) and current_entity:
-                    res = popup_entity(stdscr, current_entity)
+                    res = crt_touch_control_popup(stdscr, current_entity)
                     if res == "__INSPECT__":
                         state["insp_entity_id"] = current_entity["entity_id"]
                         state["insp_field_idx"], state["insp_attr_scroll"] = 0, 0
@@ -11535,6 +13770,7 @@ def main(stdscr, force_setup=False, start_page_override=None, cli_profile=None, 
                         save_config()
                     else:
                         ha_get_states()
+                    _FORCE_FULL_REPAINT = True
 
             elif key == ord(" "):
                 if current_entity:
@@ -11547,6 +13783,7 @@ def main(stdscr, force_setup=False, start_page_override=None, cli_profile=None, 
 
             config["last_view_mode"] = state["view_mode"]
     finally:
+        _SCREEN_REDRAW_CB = None
         stop_websocket()
         save_config()
 
