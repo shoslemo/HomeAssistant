@@ -25,7 +25,7 @@ A fast, single-file terminal interface for **Home Assistant** inspired by 80s DO
 - **CRT Touch Popup & Built-in Media Remote:** Domain-tailored retro button controls + full **Media Remote** (*Apple TV*, *Android TV*, *LG webOS*, *Samsung*, *Sony Bravia*, *Roku*, *Generic*) with live Now Playing LCD, separate volume/power entity linking, key overrides, and `F1–F4` quick buttons
 - **IBM TSO Command Line (`:`):** Smart domain-aware `set` (`set timer.x on 10m`, `set media_player.tv pause`, `set light.living on 50% 2700k`), `set debug`/`rawset`, shortcuts (`timer`, `media`, `remote`, `lock`, `todo`, `wall`, `kiosk`), dynamic 3-argument autocomplete, and custom multi-step `:macros`
 - **Power Debugging:** **XREF** Reference Finder · **Watchman** Dead-References Audit · **Snapshot Diff** & **Live Noise Meter** · **Automation Traces** · **Entity Registry Audit** · **Jinja2 Template Tester** · **Live Event Monitor** · **HA Error Log** · **State Search & Batch Control**
-- **Safe, Portable & SSH-Ready:** Local **Read-Only mode + PIN** · **12 Retro Themes** · Full **Mouse & Touch** · **Multi-SSH live sync** & atomic saves · **VT100/TTY-safe** 1-width characters · Built-in **GitHub Update Checker** w/ direct installer download
+- **Safe, Multi-Profile & SSH-Ready:** Full **per-profile isolation** (separate Favorites, Watch bar, Wallboards, macros, remotes, YAML path & themes per HA instance) · Local **Read-Only mode + PIN** · **12 Retro Themes** · Full **Mouse & Touch** · **Multi-SSH live sync** & atomic saves · **VT100/TTY-safe** 1-width characters · Built-in **GitHub Update Checker** w/ direct `.py` self-updater & installer download
 
 ---
 

@@ -36,7 +36,7 @@ except ImportError:
 # HOME ASSISTANT PYTHON. 80'S RETRO & IBM 3270 MAINFRAME INTERFACE
 # // SONDRE HOSLEMO \\
 
-APP_VERSION = "3.3.1"
+APP_VERSION = "3.4.0"
 GITHUB_REPO = "shoslemo/HomeAssistant"
 GITHUB_RELEASES_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 GITHUB_RELEASES_URL = f"https://github.com/{GITHUB_REPO}/releases/latest"
@@ -652,9 +652,66 @@ def has_valid_credentials():
     return True
 
 
+def get_active_profile_name():
+    return sanitize_profile_name(config.get("active_profile")) or DEFAULT_PROFILE_NAME
+
+
+def _ensure_profile_dict(pdata=None, fallback_theme=None, fallback_title=None):
+    """Sikrer at en profil-dict alltid har alle per-profil felter (url, token, favorites, watchlist, ha_config_path, title, theme)."""
+    src = pdata if isinstance(pdata, dict) else {}
+    th = src.get("theme") if src.get("theme") in THEMES else (fallback_theme if fallback_theme in THEMES else DEFAULT_THEME)
+    ttl = str(src.get("title") or "").strip() or (fallback_title or DEFAULT_TITLE)
+    favs = [str(x).strip() for x in (src.get("favorites") or []) if str(x).strip()]
+    wl = [str(x).strip() for x in (src.get("watchlist") or []) if str(x).strip()][:4]
+    y_path = os.path.expanduser(str(src.get("ha_config_path") or "").strip()) if str(src.get("ha_config_path") or "").strip() else ""
+    return {
+        "url": normalize_url(src.get("url", "")),
+        "token": (src.get("token") or "").strip(),
+        "favorites": favs,
+        "watchlist": wl,
+        "ha_config_path": y_path,
+        "title": ttl,
+        "theme": th,
+    }
+
+
+def _push_active_config_to_profile():
+    """Kopierer aktive per-profil-felter fra config[...] inn i config['profiles'][active]."""
+    prof_name = get_active_profile_name()
+    config["active_profile"] = prof_name
+    profiles = config.setdefault("profiles", {})
+    profiles[prof_name] = _ensure_profile_dict({
+        "url": config.get("ha_url", ""),
+        "token": config.get("token", ""),
+        "favorites": list(config.get("favorites") or []),
+        "watchlist": list(config.get("watchlist") or [])[:4],
+        "ha_config_path": config.get("ha_config_path", ""),
+        "title": config.get("title", DEFAULT_TITLE),
+        "theme": config.get("theme", DEFAULT_THEME),
+    })
+
+
+def _pull_profile_to_active_config(prof_name):
+    """Laster per-profil-felter fra config['profiles'][prof_name] ut til aktive config[...]-felter."""
+    global HA_URL, TOKEN
+    profiles = config.setdefault("profiles", {})
+    p = _ensure_profile_dict(profiles.get(prof_name))
+    profiles[prof_name] = p
+    config["active_profile"] = prof_name
+    HA_URL = p["url"]
+    TOKEN = p["token"]
+    config["ha_url"] = HA_URL
+    config["token"] = TOKEN
+    config["favorites"] = list(p["favorites"])
+    config["watchlist"] = list(p["watchlist"])
+    config["ha_config_path"] = p["ha_config_path"]
+    config["title"] = p["title"]
+    config["theme"] = p["theme"]
+
+
 def sync_runtime_credentials():
     global HA_URL, TOKEN
-    prof_name = sanitize_profile_name(config.get("active_profile")) or DEFAULT_PROFILE_NAME
+    prof_name = get_active_profile_name()
     config["active_profile"] = prof_name
     profiles = config.setdefault("profiles", {})
 
@@ -671,19 +728,39 @@ def sync_runtime_credentials():
     config["token"] = TOKEN
 
     if HA_URL or TOKEN or prof_name in profiles:
-        profiles[prof_name] = {"url": HA_URL, "token": TOKEN}
+        _push_active_config_to_profile()
+
+
+def _migrate_legacy_v1_files_to_profile(prof_name):
+    """Sikrer at eventuelle gamle v1 JSON-filer (wallboards/macros/remotes) lagres under gjeldende profil før bytte til ny profil."""
+    for path, save_fn in (
+        (WALLBOARDS_PATH, save_wallboards),
+        (MACROS_PATH, save_macros),
+        (REMOTES_PATH, save_remotes),
+    ):
+        if os.path.exists(path):
+            is_v2, _ = _read_profile_json_store(path)
+            if not is_v2:
+                try:
+                    save_fn()
+                except Exception:
+                    pass
 
 
 def switch_active_profile(profile_name):
     profiles = config.get("profiles", {})
     if profile_name not in profiles:
         return False
-    p = profiles[profile_name]
-    config["active_profile"] = profile_name
-    config["ha_url"] = normalize_url(p.get("url", ""))
-    config["token"] = (p.get("token") or "").strip()
-    sync_runtime_credentials()
+    old_prof = get_active_profile_name()
+    if old_prof != profile_name:
+        # Lagre forrige profils per-profil felter + migrer ev. gamle v1 JSON-filer før vi bytter!
+        _push_active_config_to_profile()
+        _migrate_legacy_v1_files_to_profile(old_prof)
+    _pull_profile_to_active_config(profile_name)
     clear_ha_runtime_cache()
+    load_wallboards()
+    load_macros()
+    load_remotes()
     save_config()
     add_log_entry("DU", f"Byttet HA-profil til '{profile_name}' ({HA_URL})")
     return True
@@ -702,6 +779,8 @@ def clear_ha_runtime_cache():
         history_cache.clear()
     with todo_lock:
         todo_cache.clear()
+    with calendar_lock:
+        calendar_cache.clear()
 
 
 # =========================
@@ -858,7 +937,55 @@ def _atomic_write_text(path, content, chmod_mode=None):
         raise
 
 
-def load_config():
+def _read_profile_json_store(path):
+    """Leser en JSON-fil og returnerer (is_v2_by_profile, raw_data)."""
+    if not os.path.exists(path):
+        return False, None
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            raw = json.load(f)
+        if isinstance(raw, dict) and raw.get("format_version") == 2 and isinstance(raw.get("by_profile"), dict):
+            return True, raw
+        return False, raw
+    except Exception:
+        return False, None
+
+
+def _write_profile_json_slot(path, prof_name, slot_data, legacy_extract=None):
+    """Lagrer én profils data i v2 by_profile JSON-format atomisk, uten å røre andre profilers data på disk."""
+    is_v2, raw = _read_profile_json_store(path)
+    if is_v2 and isinstance(raw, dict):
+        by_prof = dict(raw.get("by_profile") or {})
+    else:
+        by_prof = {}
+        if raw is not None and legacy_extract is not None:
+            # Hvis det fantes en gammel v1-fil fra før, bevar den kun hvis den ikke tilhører samme profil vi overskriver
+            pass
+    by_prof[prof_name] = slot_data
+    payload = {"format_version": 2, "by_profile": by_prof}
+    _atomic_write_text(path, json.dumps(payload, indent=2, ensure_ascii=False))
+
+
+def delete_profile_json_data(prof_name):
+    """Fjerner slettet profils data fra v2 by_profile JSON-filene (wallboards, macros, remotes)."""
+    for path, mt_key in (
+        (WALLBOARDS_PATH, "wallboards"),
+        (MACROS_PATH, "macros"),
+        (REMOTES_PATH, "remotes"),
+    ):
+        is_v2, raw = _read_profile_json_store(path)
+        if is_v2 and isinstance(raw, dict):
+            by_prof = dict(raw.get("by_profile") or {})
+            if prof_name in by_prof:
+                del by_prof[prof_name]
+                try:
+                    _atomic_write_text(path, json.dumps({"format_version": 2, "by_profile": by_prof}, indent=2, ensure_ascii=False))
+                    _sync_mtimes[mt_key] = _get_file_mtime(path)
+                except Exception:
+                    pass
+
+
+def load_config(keep_active_profile=None):
     global config_had_language
     config_had_language = False
     if not os.path.exists(CONFIG_PATH):
@@ -867,6 +994,16 @@ def load_config():
         return False
     try:
         loaded_profiles = {}
+        legacy_global = {
+            "url": "",
+            "token": "",
+            "favorites": None,
+            "watchlist": None,
+            "ha_config_path": None,
+            "title": None,
+            "theme": None,
+        }
+        file_active_profile = None
         with open(CONFIG_PATH, "r", encoding="utf-8") as f:
             for line in f:
                 line = line.strip()
@@ -883,23 +1020,36 @@ def load_config():
                     if len(parts) == 3:
                         pname = sanitize_profile_name(parts[1])
                         field = parts[2]
-                        if pname and field in ("url", "token"):
-                            loaded_profiles.setdefault(pname, {"url": "", "token": ""})
-                            loaded_profiles[pname][field] = normalize_url(v) if field == "url" else v
+                        if pname and field in ("url", "token", "favorites", "watchlist", "ha_config_path", "title", "theme"):
+                            pd = loaded_profiles.setdefault(pname, {})
+                            if field == "url":
+                                pd["url"] = normalize_url(v)
+                            elif field == "token":
+                                pd["token"] = v
+                            elif field == "favorites":
+                                pd["favorites"] = [x.strip() for x in v.split(",") if x.strip()] if v else []
+                            elif field == "watchlist":
+                                pd["watchlist"] = [x.strip() for x in v.split(",") if x.strip()][:4] if v else []
+                            elif field == "ha_config_path":
+                                pd["ha_config_path"] = os.path.expanduser(v) if v else ""
+                            elif field == "title" and v:
+                                pd["title"] = v
+                            elif field == "theme" and v in THEMES:
+                                pd["theme"] = v
                 elif k == "active_profile" and v:
-                    config["active_profile"] = sanitize_profile_name(v) or DEFAULT_PROFILE_NAME
+                    file_active_profile = sanitize_profile_name(v) or DEFAULT_PROFILE_NAME
                 elif k == "ha_url":
-                    config["ha_url"] = normalize_url(v)
+                    legacy_global["url"] = normalize_url(v)
                 elif k == "token":
-                    config["token"] = v
+                    legacy_global["token"] = v
                 elif k == "title" and v:
-                    config["title"] = v
+                    legacy_global["title"] = v
                 elif k == "theme" and v in THEMES:
-                    config["theme"] = v
+                    legacy_global["theme"] = v
                 elif k == "favorites":
-                    config["favorites"] = [x.strip() for x in v.split(",") if x.strip()] if v else []
+                    legacy_global["favorites"] = [x.strip() for x in v.split(",") if x.strip()] if v else []
                 elif k == "watchlist":
-                    config["watchlist"] = [x.strip() for x in v.split(",") if x.strip()][:4] if v else []
+                    legacy_global["watchlist"] = [x.strip() for x in v.split(",") if x.strip()][:4] if v else []
                 elif k == "log_mode" and v in LOG_MODE_OPTIONS:
                     config["log_mode"] = v
                 elif k == "state_color_entities" and v in ("plain", "colored"):
@@ -958,7 +1108,7 @@ def load_config():
                     except ValueError:
                         pass
                 elif k == "ha_config_path":
-                    config["ha_config_path"] = os.path.expanduser(v) if v else ""
+                    legacy_global["ha_config_path"] = os.path.expanduser(v) if v else ""
                 elif k == "check_updates":
                     config["check_updates"] = parse_bool(v, True)
                 elif k == "ignored_update_version":
@@ -973,14 +1123,48 @@ def load_config():
                 elif k == "cached_latest_url":
                     config["cached_latest_url"] = v.strip()
 
-        config["profiles"] = loaded_profiles
-        active = config["active_profile"]
-        if active in loaded_profiles:
-            config["ha_url"] = loaded_profiles[active].get("url", config["ha_url"])
-            config["token"] = loaded_profiles[active].get("token", config["token"])
-        elif config["ha_url"] or config["token"]:
-            loaded_profiles[active] = {"url": config["ha_url"], "token": config["token"]}
-        sync_runtime_credentials()
+        active_in_file = file_active_profile or DEFAULT_PROFILE_NAME
+        # Migrering fra eldre v1-konfig: gi globale favoritter/watchlist/yaml/title/theme til den aktive profilen fra filen dersom den ikke allerede har per-profil felter
+        if active_in_file not in loaded_profiles and (legacy_global["url"] or legacy_global["token"]):
+            loaded_profiles[active_in_file] = {"url": legacy_global["url"], "token": legacy_global["token"]}
+        if active_in_file in loaded_profiles:
+            ap = loaded_profiles[active_in_file]
+            if "favorites" not in ap and legacy_global["favorites"] is not None:
+                ap["favorites"] = list(legacy_global["favorites"])
+            if "watchlist" not in ap and legacy_global["watchlist"] is not None:
+                ap["watchlist"] = list(legacy_global["watchlist"])
+            if "ha_config_path" not in ap and legacy_global["ha_config_path"] is not None:
+                ap["ha_config_path"] = legacy_global["ha_config_path"]
+            if "title" not in ap and legacy_global["title"] is not None:
+                ap["title"] = legacy_global["title"]
+            if "theme" not in ap and legacy_global["theme"] is not None:
+                ap["theme"] = legacy_global["theme"]
+
+        # Normaliser alle profiler (andre profiler uten per-profil theme/title arver fallback_theme men ALDRI favoritter/watchlist/yaml!)
+        clean_profiles = {}
+        fb_th = legacy_global["theme"] or config.get("theme") or DEFAULT_THEME
+        for pn, pd in loaded_profiles.items():
+            clean_profiles[pn] = _ensure_profile_dict(pd, fallback_theme=fb_th, fallback_title=DEFAULT_TITLE)
+
+        config["profiles"] = clean_profiles
+        chosen_active = keep_active_profile if (keep_active_profile and keep_active_profile in clean_profiles) else active_in_file
+        config["active_profile"] = chosen_active
+        if chosen_active in clean_profiles:
+            _pull_profile_to_active_config(chosen_active)
+        else:
+            config["ha_url"] = legacy_global["url"]
+            config["token"] = legacy_global["token"]
+            if legacy_global["favorites"] is not None:
+                config["favorites"] = list(legacy_global["favorites"])
+            if legacy_global["watchlist"] is not None:
+                config["watchlist"] = list(legacy_global["watchlist"])
+            if legacy_global["ha_config_path"] is not None:
+                config["ha_config_path"] = legacy_global["ha_config_path"]
+            if legacy_global["title"] is not None:
+                config["title"] = legacy_global["title"]
+            if legacy_global["theme"] is not None:
+                config["theme"] = legacy_global["theme"]
+            sync_runtime_credentials()
         _sync_mtimes["config"] = _get_file_mtime(CONFIG_PATH)
         return True
     except Exception as e:
@@ -992,6 +1176,42 @@ def load_config():
 def save_config():
     sync_runtime_credentials()
     try:
+        # Flett ferskeste andre profiler fra disk før skriving (slik at to SSH-sesjoner på ulike profiler aldri overskriver hverandre!)
+        my_prof = get_active_profile_name()
+        if os.path.exists(CONFIG_PATH):
+            try:
+                disk_other = {}
+                with open(CONFIG_PATH, "r", encoding="utf-8") as f_old:
+                    for raw_ln in f_old:
+                        raw_ln = raw_ln.strip()
+                        if raw_ln.startswith("profile.") and "=" in raw_ln:
+                            k, v = raw_ln.split("=", 1)
+                            parts = k.strip().split(".", 2)
+                            if len(parts) == 3:
+                                pn = sanitize_profile_name(parts[1])
+                                fld = parts[2]
+                                if pn and pn != my_prof and pn in config.get("profiles", {}) and fld in ("url", "token", "favorites", "watchlist", "ha_config_path", "title", "theme"):
+                                    pd = disk_other.setdefault(pn, dict(config["profiles"][pn]))
+                                    val_s = v.strip()
+                                    if fld == "url":
+                                        pd["url"] = normalize_url(val_s)
+                                    elif fld == "token":
+                                        pd["token"] = val_s
+                                    elif fld == "favorites":
+                                        pd["favorites"] = [x.strip() for x in val_s.split(",") if x.strip()] if val_s else []
+                                    elif fld == "watchlist":
+                                        pd["watchlist"] = [x.strip() for x in val_s.split(",") if x.strip()][:4] if val_s else []
+                                    elif fld == "ha_config_path":
+                                        pd["ha_config_path"] = os.path.expanduser(val_s) if val_s else ""
+                                    elif fld == "title" and val_s:
+                                        pd["title"] = val_s
+                                    elif fld == "theme" and val_s in THEMES:
+                                        pd["theme"] = val_s
+                for pn, pd in disk_other.items():
+                    config["profiles"][pn] = _ensure_profile_dict(pd)
+            except OSError:
+                pass
+
         lines = [
             "# Home Assistant Retro DOS & IBM 3270 TUI - Configuration",
             f"language={get_lang()}",
@@ -1003,8 +1223,14 @@ def save_config():
             clean_p = sanitize_profile_name(pname)
             if not clean_p:
                 continue
-            lines.append(f"profile.{clean_p}.url={normalize_url(pdata.get('url', ''))}")
-            lines.append(f"profile.{clean_p}.token={(pdata.get('token') or '').strip()}")
+            pd = _ensure_profile_dict(pdata)
+            lines.append(f"profile.{clean_p}.url={pd['url']}")
+            lines.append(f"profile.{clean_p}.token={pd['token']}")
+            lines.append(f"profile.{clean_p}.favorites=" + ",".join(pd["favorites"]))
+            lines.append(f"profile.{clean_p}.watchlist=" + ",".join(pd["watchlist"][:4]))
+            lines.append(f"profile.{clean_p}.ha_config_path={pd['ha_config_path']}")
+            lines.append(f"profile.{clean_p}.title={pd['title']}")
+            lines.append(f"profile.{clean_p}.theme={pd['theme']}")
         lines.extend([
             f"title={config['title']}",
             f"theme={config['theme']}",
@@ -1048,7 +1274,7 @@ def save_config():
 
 def sync_external_file_changes(stdscr=None, state=None, force=False):
     """Oppdager og laster live inn endringer lagret av andre samtidige SSH-sesjoner (conf/wallboards/macros/remotes),
-    uten å overstyre denne sesjonens aktive side eller valgte Wallboard."""
+    uten å overstyre denne sesjonens aktive profil, side eller valgte Wallboard."""
     global _last_sync_poll, _FORCE_FULL_REPAINT
     now = time.time()
     if (not force) and (now - _last_sync_poll) < SYNC_POLL_INTERVAL_SEC:
@@ -1056,14 +1282,14 @@ def sync_external_file_changes(stdscr=None, state=None, force=False):
     _last_sync_poll = now
     reloaded = []
 
-    # 1) Hovedkonfig (~/.ha_dos_tui.conf)
+    # 1) Hovedkonfig (~/.ha_dos_tui.conf) – behold DENNE sesjonens aktive profil!
     mt_cfg = _get_file_mtime(CONFIG_PATH)
     if mt_cfg > 0 and mt_cfg > _sync_mtimes["config"]:
+        old_prof = get_active_profile_name()
         old_theme = config.get("theme")
         old_last_page = config.get("last_page")
         old_last_vm = config.get("last_view_mode")
-        if load_config():
-            # Ikke spark denne sesjonen over til en annen side/visningsmodus
+        if load_config(keep_active_profile=old_prof):
             if state is not None:
                 config["last_page"] = old_last_page
                 config["last_view_mode"] = old_last_vm
@@ -5488,13 +5714,25 @@ def build_default_wallboard(favorites_list):
 
 def load_wallboards():
     global wallboards_data
+    prof = get_active_profile_name()
     if not os.path.exists(WALLBOARDS_PATH):
         wallboards_data = {"active_board": 0, "boards": []}
         _sync_mtimes["wallboards"] = 0.0
         return False
     try:
-        with open(WALLBOARDS_PATH, "r", encoding="utf-8") as f:
-            raw = json.load(f)
+        is_v2, raw = _read_profile_json_store(WALLBOARDS_PATH)
+        if is_v2 and isinstance(raw, dict):
+            slot = (raw.get("by_profile") or {}).get(prof)
+            if isinstance(slot, dict) and isinstance(slot.get("boards"), list):
+                wallboards_data = {
+                    "active_board": int(slot.get("active_board", 0) or 0),
+                    "boards": slot["boards"],
+                }
+            else:
+                wallboards_data = {"active_board": 0, "boards": []}
+            _sync_mtimes["wallboards"] = _get_file_mtime(WALLBOARDS_PATH)
+            return True
+        # Legacy v1-fil (før profil-isolasjon): last inn for gjeldende profil
         if isinstance(raw, dict) and isinstance(raw.get("boards"), list):
             wallboards_data = {
                 "active_board": int(raw.get("active_board", 0) or 0),
@@ -5510,7 +5748,11 @@ def load_wallboards():
 
 def save_wallboards():
     try:
-        _atomic_write_text(WALLBOARDS_PATH, json.dumps(wallboards_data, indent=2, ensure_ascii=False))
+        prof = get_active_profile_name()
+        _write_profile_json_slot(WALLBOARDS_PATH, prof, {
+            "active_board": int(wallboards_data.get("active_board", 0) or 0),
+            "boards": list(wallboards_data.get("boards") or []),
+        })
         _sync_mtimes["wallboards"] = _get_file_mtime(WALLBOARDS_PATH)
         return True
     except Exception as e:
@@ -7438,13 +7680,18 @@ TSO_REMOTE_ACTIONS = (
 
 def load_remotes():
     global remotes_data
+    prof = get_active_profile_name()
     if not os.path.exists(REMOTES_PATH):
         remotes_data = {}
         _sync_mtimes["remotes"] = 0.0
         return False
     try:
-        with open(REMOTES_PATH, "r", encoding="utf-8") as f:
-            raw = json.load(f)
+        is_v2, raw = _read_profile_json_store(REMOTES_PATH)
+        if is_v2 and isinstance(raw, dict):
+            slot = (raw.get("by_profile") or {}).get(prof)
+            remotes_data = dict(slot) if isinstance(slot, dict) else {}
+            _sync_mtimes["remotes"] = _get_file_mtime(REMOTES_PATH)
+            return True
         if isinstance(raw, dict):
             remotes_data = raw
             _sync_mtimes["remotes"] = _get_file_mtime(REMOTES_PATH)
@@ -7457,7 +7704,8 @@ def load_remotes():
 
 def save_remotes():
     try:
-        _atomic_write_text(REMOTES_PATH, json.dumps(remotes_data, indent=2, ensure_ascii=False))
+        prof = get_active_profile_name()
+        _write_profile_json_slot(REMOTES_PATH, prof, dict(remotes_data))
         _sync_mtimes["remotes"] = _get_file_mtime(REMOTES_PATH)
         return True
     except Exception as e:
@@ -10489,6 +10737,7 @@ def dead_refs_audit_popup(stdscr):
                     ("hide", L(f"Hide in HA UI ({reg_cnt}/{len(targets)} in registry)", f"Skjul i HA UI ({reg_cnt}/{len(targets)} i registry)")),
                     ("unhide", L(f"Unhide in HA UI ({reg_cnt}/{len(targets)} in registry)", f"Vis i HA UI ({reg_cnt}/{len(targets)} i registry)")),
                     ("remove", L(f"REMOVE from HA Entity Registry ({reg_cnt}/{len(targets)} – permanent)", f"FJERN fra HA Entity Registry ({reg_cnt}/{len(targets)} – permanent)")),
+                    ("clean_retroui", L("Clean from Retro-UI (Favorites & Watch Bar)", "Rydd fra Retro-UI (Favoritter & Watch-stripe)")),
                     ("clear_marks", L("Clear all marks", "Avmerk alle")),
                 ]
                 ch_b = list_popup(
@@ -10500,6 +10749,21 @@ def dead_refs_audit_popup(stdscr):
                 if act_b == "clear_marks":
                     marked.clear()
                     feedback = L("Cleared all marks.", "Fjernet alle markeringer.")
+                elif act_b == "clean_retroui":
+                    t_eids = {it["entity_id"] for it in targets}
+                    favs = config.setdefault("favorites", [])
+                    wl = config.setdefault("watchlist", [])
+                    rm_f = sum(1 for x in favs if x.lower() in t_eids)
+                    rm_w = sum(1 for x in wl if x.lower() in t_eids)
+                    config["favorites"] = [x for x in favs if x.lower() not in t_eids]
+                    config["watchlist"] = [x for x in wl if x.lower() not in t_eids]
+                    if rm_f or rm_w:
+                        save_config()
+                    marked.clear()
+                    feedback = L(
+                        f"Removed {rm_f} from Favorites & {rm_w} from Watch Bar (press 'r' to re-scan).",
+                        f"Fjernet {rm_f} fra Favoritter & {rm_w} fra Watch-stripe (trykk 'r' for ny skann).",
+                    )
                 elif act_b == "remove":
                     yes_rm = L(f"YES – permanently remove {reg_cnt} entities from Entity Registry", f"JA – fjern {reg_cnt} entiteter permanent fra Entity Registry")
                     conf = list_popup(
@@ -11317,13 +11581,21 @@ def entity_registry_audit_popup(stdscr):
 # =========================
 def load_macros():
     global macros_data
+    prof = get_active_profile_name()
     if not os.path.exists(MACROS_PATH):
         macros_data = {}
         _sync_mtimes["macros"] = 0.0
         return False
     try:
-        with open(MACROS_PATH, "r", encoding="utf-8") as f:
-            raw = json.load(f)
+        is_v2, raw = _read_profile_json_store(MACROS_PATH)
+        if is_v2 and isinstance(raw, dict):
+            slot = (raw.get("by_profile") or {}).get(prof)
+            if isinstance(slot, dict):
+                macros_data = {str(k).strip().lower(): str(v).strip() for k, v in slot.items() if str(k).strip() and str(v).strip()}
+            else:
+                macros_data = {}
+            _sync_mtimes["macros"] = _get_file_mtime(MACROS_PATH)
+            return True
         if isinstance(raw, dict):
             macros_data = {str(k).strip().lower(): str(v).strip() for k, v in raw.items() if str(k).strip() and str(v).strip()}
             _sync_mtimes["macros"] = _get_file_mtime(MACROS_PATH)
@@ -11336,7 +11608,8 @@ def load_macros():
 
 def save_macros():
     try:
-        _atomic_write_text(MACROS_PATH, json.dumps(macros_data, indent=2, ensure_ascii=False))
+        prof = get_active_profile_name()
+        _write_profile_json_slot(MACROS_PATH, prof, dict(macros_data))
         _sync_mtimes["macros"] = _get_file_mtime(MACROS_PATH)
         return True
     except Exception as e:
@@ -13284,8 +13557,17 @@ def execute_tso_command(stdscr, cmd_line, state, _macro_depth=0):
         for pname in config.get("profiles", {}):
             if pname.lower() == q or q in pname.lower():
                 if switch_active_profile(pname):
+                    if stdscr is not None:
+                        apply_theme(stdscr, config["theme"], force=True)
                     state["ha_ok"] = refresh_ha_data()
                     start_or_restart_websocket()
+                    state["selected_area_index"] = 0
+                    state["selected_entity_index"] = 0
+                    state["insp_entity_id"] = None
+                    state["insp_selected_idx"] = 0
+                    state["wall_selected"] = 0
+                    state["todo_list_idx"] = 0
+                    state["todo_item_idx"] = 0
                     return True, f"Byttet til HA-profil '{pname}'"
         return False, f"Fant ikke profil '{args[0]}'"
 
@@ -15004,14 +15286,25 @@ def profile_switcher_popup(stdscr):
         new_name = sanitize_profile_name(input_popup(stdscr, L("New HA Profile", "Ny HA-profil"), L("Profile name (e.g. Home, Cabin, Test):", "Profilnavn (f.eks. Hjemme, Hytte, Test):"), max_len=32))
         if not new_name:
             return False
-        profiles.setdefault(new_name, {"url": "", "token": ""})
-        config["active_profile"] = new_name
-        config["ha_url"] = profiles[new_name]["url"]
-        config["token"] = profiles[new_name]["token"]
-        sync_runtime_credentials()
+        prev_prof = get_active_profile_name()
+        _push_active_config_to_profile()
+        _migrate_legacy_v1_files_to_profile(prev_prof)
+        existed = new_name in profiles
+        if not existed:
+            profiles[new_name] = _ensure_profile_dict(
+                {"url": "", "token": "", "favorites": [], "watchlist": [], "ha_config_path": "", "title": f"{new_name} // CONTROL INTERFACE", "theme": config.get("theme", DEFAULT_THEME)}
+            )
+        _pull_profile_to_active_config(new_name)
         if connection_setup_menu(stdscr, startup=False):
             clear_ha_runtime_cache()
+            load_wallboards()
+            load_macros()
+            load_remotes()
             return True
+        # Brukeren avbrøt -> rull pent tilbake til forrige profil
+        if not existed and not profiles[new_name].get("url"):
+            profiles.pop(new_name, None)
+        _pull_profile_to_active_config(prev_prof)
         return False
 
     if choice == del_lbl:
@@ -15019,6 +15312,7 @@ def profile_switcher_popup(stdscr):
         to_del = list_popup(stdscr, L("Select profile to delete", "Velg profil som skal slettes"), del_candidates) if del_candidates else None
         if to_del and to_del in profiles:
             del profiles[to_del]
+            delete_profile_json_data(to_del)
             save_config()
             add_log_entry("DU", L(f"Deleted HA profile '{to_del}'", f"Slettet HA-profil '{to_del}'"))
         return False
@@ -16138,12 +16432,16 @@ def handle_top_menu_action(stdscr, active_menu_index, state, current_entity=None
                 state["page"] = "wallboard"
             elif act == "profile":
                 if profile_switcher_popup(stdscr):
+                    apply_theme(stdscr, config["theme"], force=True)
                     state["ha_ok"] = refresh_ha_data()
                     start_or_restart_websocket()
                     state["selected_area_index"] = 0
                     state["selected_entity_index"] = 0
                     state["insp_entity_id"] = None
                     state["insp_selected_idx"] = 0
+                    state["wall_selected"] = 0
+                    state["todo_list_idx"] = 0
+                    state["todo_item_idx"] = 0
             elif act == "connection":
                 if connection_setup_menu(stdscr, startup=False):
                     clear_ha_runtime_cache()
@@ -16198,20 +16496,22 @@ def main(stdscr, force_setup=False, start_page_override=None, cli_profile=None, 
     _FORCE_FULL_REPAINT = True
 
     cfg_loaded = load_config()
-    load_wallboards()
-    load_macros()
-    load_remotes()
     if cli_lang:
         set_language(cli_lang, save=False)
     if cli_profile:
         clean_p = sanitize_profile_name(cli_profile)
         if clean_p in config.get("profiles", {}):
-            switch_active_profile(clean_p)
+            # Ikke overskriv lagret active_profile hvis brukeren bare kjører --profile midlertidig i en annen SSH-sesjon
+            _pull_profile_to_active_config(clean_p)
+            clear_ha_runtime_cache()
         else:
-            config["active_profile"] = clean_p
-            config["ha_url"] = ""
-            config["token"] = ""
-            sync_runtime_credentials()
+            config.setdefault("profiles", {})[clean_p] = _ensure_profile_dict(
+                {"url": "", "token": "", "favorites": [], "watchlist": [], "ha_config_path": "", "title": f"{clean_p} // CONTROL INTERFACE", "theme": config.get("theme", DEFAULT_THEME)}
+            )
+            _pull_profile_to_active_config(clean_p)
+    load_wallboards()
+    load_macros()
+    load_remotes()
 
     apply_theme(stdscr, config["theme"], force=True)
 
@@ -16836,10 +17136,13 @@ def main(stdscr, force_setup=False, start_page_override=None, cli_profile=None, 
 
             if key == ord("p"):
                 if profile_switcher_popup(stdscr):
+                    apply_theme(stdscr, config["theme"], force=True)
                     state["ha_ok"] = refresh_ha_data()
                     start_or_restart_websocket()
                     state["selected_area_index"], state["selected_entity_index"] = 0, 0
                     state["insp_entity_id"], state["insp_selected_idx"] = None, 0
+                    state["wall_selected"], state["todo_list_idx"], state["todo_item_idx"] = 0, 0, 0
+                    _FORCE_FULL_REPAINT = True
                 continue
 
             if key == ord("u"):

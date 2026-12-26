@@ -38,7 +38,7 @@ Scans dashboards, automations, scripts, scenes, groups, Retro-UI config, optiona
 **Single-row & Batch Actions right inside Watchman:**
 - **`Space` / `b`** to mark individual rows, **`a`** to mark/unmark all visible in the current filter (`f`: `ALL` / `MISSING` / `DISABLED` / `UNAVAIL`)
 - **`d`** for instant single-row **Disable / Enable** in HA Entity Registry
-- **`Shift+B`** for **Batch Actions** across all marked entities: *Disable*, *Enable*, *Hide*, *Unhide*, or *Remove from Entity Registry* (with confirmation & full Read-Only protection)
+- **`Shift+B`** for **Batch Actions** across all marked entities: *Disable*, *Enable*, *Hide*, *Unhide*, *Remove from Entity Registry*, or *Remove from Retro-UI Favorites & Watch Bar* (with confirmation & full Read-Only protection)
 
 ---
 

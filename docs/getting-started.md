@@ -59,14 +59,19 @@ On first launch (no source editing needed):
 
 ---
 
-## 3. Configuration Files
+## 3. Configuration Files & Per-Profile Isolation
+
+Retro-UI stores all configuration in 4 files in your home directory. When you connect to **multiple Home Assistant instances** (profiles), all HA-instance-specific data is **completely isolated per profile** while global UI/system preferences stay shared:
+
+- **Per-Profile (isolated per HA instance):** HA URL & token, Favorites, Watch bar, local `/config` YAML path, header Title, Theme, Wallboards, TSO Macros, and Media Remotes *(existing single-profile files migrate automatically and losslessly to v2 `by_profile` storage)*.
+- **Shared System Settings (global across profiles):** Language, border/header/footer styles, start/last page, live log & beep settings, Read-Only PIN/auto-lock, status background opacity, and GitHub update-check preferences.
 
 | File | Purpose |
 |------|---------|
-| `~/.ha_dos_tui.conf` (`chmod 600`) | Language, HA URL & token, profiles, theme, view settings, favorites, Watch bar, `/config` YAML path, Read-Only PIN hash, update-check cache |
-| `~/.ha_dos_wallboards.json` | Named Wallboards, grid layouts, tiles, sub-entities, thresholds, and hotkeys |
-| `~/.ha_dos_macros.json` | Custom multi-step TSO macros (`:macro add`) |
-| `~/.ha_dos_remotes.json` | Saved Media Remote device profiles, linked remotes, separate volume/power entities, key overrides, and F1–F4 quick buttons |
+| `~/.ha_dos_tui.conf` (`chmod 600`) | Global system settings + per-profile HA URL, token, favorites, Watch bar, `/config` YAML path, title, and theme |
+| `~/.ha_dos_wallboards.json` | Per-profile (`by_profile`) named Wallboards, grid layouts, tiles, sub-entities, thresholds, and hotkeys |
+| `~/.ha_dos_macros.json` | Per-profile (`by_profile`) custom multi-step TSO macros (`:macro add`) |
+| `~/.ha_dos_remotes.json` | Per-profile (`by_profile`) saved Media Remote device profiles, linked remotes, volume/power entities, key overrides, and F1–F4 quick buttons |
 
 ---
 
@@ -94,7 +99,7 @@ Retro-UI is designed to work cleanly over SSH, serial/TTY consoles (using 1-widt
 
 - **Atomic file writes:** All four config/JSON files are written to a temporary file, synced (`fsync`), and replaced atomically (`os.replace`) so concurrent sessions can never corrupt saved data.
 - **Automatic 2-second live sync:** Changes made to config, favorites, themes, Wallboards, macros, or Media Remotes in one SSH session are detected via file `mtime` and hot-reloaded live in all other open sessions (`[SYNC] Live-reloaded`).
-- **Independent active view per client:** Live sync preserves each session's own active page and active Wallboard name — so one terminal can stay pinned to *Wallboard: Energy* while you edit *Home* or debug in *Inspector* from another machine.
+- **Independent active view & profile per client:** Live sync preserves each session's own active HA profile, active page, and active Wallboard name — so one SSH terminal can monitor *Cabin* while another edits *Home* without overwriting each other's profile data.
 - **No blind exit overwrite:** Closing an older SSH session (or losing network) never overwrites newer changes saved by another session.
 
 ---
