@@ -34,7 +34,7 @@ except ImportError:
 # HOME ASSISTANT PYTHON. 80'S RETRO & IBM 3270 MAINFRAME INTERFACE
 # // SONDRE HOSLEMO \\
 
-APP_VERSION = "3.1.1"
+APP_VERSION = "3.2.0"
 
 DEFAULT_HA_URL = ""
 DEFAULT_TOKEN = ""
@@ -266,12 +266,14 @@ BIG_DIGITS = {
 
 TSO_COMMANDS = [
     "on", "off", "toggle", "scene", "activate", "run", "trigger", "press",
+    "timer", "media", "lock", "unlock",
     "dim", "temp", "vol", "pos",
-    "set", "call", "go", "find", "state", "refs", "audit", "diff",
-    "activity", "traces", "registry", "macro", "cal", "alerts",
+    "set", "rawset", "call", "ctrl", "go", "find", "state", "history",
+    "refs", "audit", "diff", "activity", "traces", "registry", "macro",
+    "todo", "cal", "alerts", "wall", "kiosk", "fav", "unfav",
     "watch", "unwatch", "theme", "profile", "page", "lang",
-    "events", "tmpl", "errlog", "reload", "export", "refresh",
-    "lock", "unlock", "help", "quit",
+    "events", "tmpl", "errlog", "check", "reload", "export", "refresh",
+    "readonly", "ro", "help", "quit",
 ]
 
 # =========================
@@ -9625,9 +9627,16 @@ def calendar_notifications_popup(stdscr):
 def get_tso_command_meta():
     return [
         ("go",      L("Open entity in IBM 3270 Inspector", "Åpne entitet i IBM 3270 Inspektør"), True),
+        ("ctrl",    L("Open CRT Touch Control Popup for entity", "Åpne CRT Touch-kontrollpanel for entitet"), True),
+        ("set",     L("Smart control: set <entity> <action/val> (or 'set debug <id> <st>')", "Smart styring: set <entitet> <handling/verdi> (eller 'set debug')"), True),
+        ("rawset",  L("Debug: override raw entity state via REST API", "Debug: overstyr rå entitetsstatus direkte (REST API)"), True),
         ("on",      L("Turn on entity / open cover / play media / start timer", "Slå på entitet / åpne cover / spill media / start timer"), True),
         ("off",     L("Turn off entity / close cover / pause media / cancel timer", "Slå av entitet / lukk cover / pause media / avbryt timer"), True),
         ("toggle",  L("Toggle entity state", "Bytt tilstand (toggle) på entitet"), True),
+        ("timer",   L("Control timer: timer <id> <start|on|pause|cancel|finish> [10m]", "Styr timer: timer <id> <start|on|pause|cancel|finish> [10m]"), True),
+        ("media",   L("Control media_player: media <id> <play|pause|next|vol|source>", "Styr mediespiller: media <id> <play|pause|next|vol|source>"), True),
+        ("lock",    L("Lock a lock.* entity (filters lock.*)", "Lås en dørlås (filtrerer lock.*)"), True),
+        ("unlock",  L("Unlock a lock.* entity (filters lock.*)", "Lås opp en dørlås (filtrerer lock.*)"), True),
         ("scene",   L("Activate scene (filters scene.*, opt. transition sec)", "Aktiver scene (filtrerer scene.*, valgfri transition sek)"), True),
         ("activate",L("Alias for 'scene' – activate a Home Assistant scene", "Alias for 'scene' – aktiver en Home Assistant-scene"), True),
         ("run",     L("Run a script (filters script.*)", "Kjør et script (filtrerer script.*)"), True),
@@ -9637,8 +9646,13 @@ def get_tso_command_meta():
         ("temp",    L("Set climate temperature setpoint", "Sett temperatur-settpunkt på klima"), True),
         ("vol",     L("Set media_player volume (0-100% / 0.0-1.0)", "Sett volum på media_player (0-100% / 0.0-1.0)"), True),
         ("pos",     L("Set cover position (0-100%)", "Sett posisjon på cover (0-100%)"), True),
-        ("set",     L("Debug: override state directly (REST API)", "Debug: overstyr state direkte (REST API)"), True),
         ("call",    L("Call any HA service (domain.service [json])", "Kall vilkårlig HA-tjeneste (domene.tjeneste [json])"), True),
+        ("todo",    L("Manage To-Do lists (todo add/done/del/clear <list> [text])", "Styr To-Do-lister (todo add/done/del/clear <liste> [tekst])"), True),
+        ("wall",    L("Open Wallboard (optionally switch to named board)", "Åpne Wallboard (ev. bytt direkte til navngitt board)"), True),
+        ("kiosk",   L("Toggle Wallboard Kiosk fullscreen mode", "Slå av/på Wallboard Kiosk fullskjermmodus"), False),
+        ("fav",     L("Add entity to Favorites (*)", "Legg entitet til i Favoritter (*)"), True),
+        ("unfav",   L("Remove entity from Favorites", "Fjern entitet fra Favoritter"), True),
+        ("history", L("Open entity History/Chart in Inspector ([6|24|72]h)", "Åpne Historikk/Graf i Inspektør ([6|24|72]t)"), True),
         ("find",    L("Search entities (supports state:heat, =on, !=off)", "Søk entiteter (støtter state:heat, =on, !=off)"), True),
         ("state",   L("Filter Inspector by entity state (e.g. state heat)", "Filtrer Inspektør på status (f.eks. state heat)"), True),
         ("refs",    L("XREF: find all references to an entity_id across HA", "XREF: finn alle referanser til en entity_id i HA"), True),
@@ -9657,13 +9671,14 @@ def get_tso_command_meta():
         ("page",    L("Switch page (console / inspector / sysmon / wallboard / todo)", "Bytt side (konsoll / inspektør / sysmon / wallboard / todo)"), True),
         ("lang",    L("Switch UI language (en / no)", "Bytt grensesnittspråk (en / no)"), True),
         ("tmpl",    L("Evaluate Jinja2 template against HA", "Evaluer Jinja2-mal direkte mot HA"), True),
+        ("check",   L("Run Home Assistant check_config validation", "Kjør Home Assistant check_config-validering"), False),
         ("reload",  L("Reload HA component (automations/scripts/scenes/templates/core)", "Reload HA-komponent (automations/scripts/scenes/templates/core)"), True),
         ("export",  L("Export entity to JSON file", "Eksporter valgt entitet til JSON-fil"), True),
         ("events",  L("Open Live WebSocket Event Monitor", "Åpne Live WebSocket Event-monitor"), False),
         ("errlog",  L("Open Home Assistant Error Log (/api/error_log)", "Åpne Home Assistant Error Log (/api/error_log)"), False),
         ("refresh", L("Refresh states, areas, and server info", "Oppdater states, områder og serverinfo"), False),
-        ("lock",    L("Enable local Read-Only mode in Retro-UI", "Aktiver lokal Read-Only-mode i Retro-UI"), False),
-        ("unlock",  L("Unlock local Read-Only mode (PIN if set)", "Lås opp lokal Read-Only-mode (PIN hvis satt)"), False),
+        ("readonly",L("Local Read-Only mode (readonly on | off | toggle)", "Lokal Read-Only-modus (readonly on | off | toggle)"), True),
+        ("ro",      L("Alias for 'readonly' (ro on | off | toggle)", "Alias for 'readonly' (ro on | off | toggle)"), True),
         ("help",    L("Show full TSO command reference", "Vis full TSO kommandoreferanse"), False),
         ("quit",    L("Save configuration and quit", "Lagre konfigurasjon og avslutt"), False),
     ]
@@ -9747,26 +9762,441 @@ def resolve_entity_arg(arg, preferred_domains=None):
     return _find_in(all_ents)
 
 
+def parse_tso_duration(raw_val, allow_sign=False):
+    """Konverterer naturlige tidsformater ('10m', '1h30m', '90s', '00:15:00', '+5m') til HA-varighetsstreng ('HH:MM:SS' ev. med +/-)."""
+    s = (raw_val or "").strip().lower()
+    if not s:
+        return None
+    sign = ""
+    if s[0] in ("+", "-"):
+        if not allow_sign:
+            return None
+        sign = s[0]
+        s = s[1:].strip()
+    if not s:
+        return None
+    # Allerede HH:MM:SS eller MM:SS
+    if ":" in s:
+        parts = s.split(":")
+        if len(parts) in (2, 3) and all(p.isdigit() for p in parts):
+            if len(parts) == 2:
+                hh, mm, ss = 0, int(parts[0]), int(parts[1])
+            else:
+                hh, mm, ss = int(parts[0]), int(parts[1]), int(parts[2])
+            total = hh * 3600 + mm * 60 + ss
+            return f"{sign}{total // 3600:02d}:{(total % 3600) // 60:02d}:{total % 60:02d}"
+        return None
+    # Rene tall -> sekunder
+    if s.isdigit():
+        total = int(s)
+        return f"{sign}{total // 3600:02d}:{(total % 3600) // 60:02d}:{total % 60:02d}"
+    # Kompakte enheter: 1h30m, 1t15m, 10m, 45s, 2h5s
+    m = re.fullmatch(r'(?:(\d+)[ht])?(?:(\d+)m)?(?:(\d+)s)?', s)
+    if m and any(m.groups()):
+        hh = int(m.group(1) or 0)
+        mm = int(m.group(2) or 0)
+        ss = int(m.group(3) or 0)
+        total = hh * 3600 + mm * 60 + ss
+        return f"{sign}{total // 3600:02d}:{(total % 3600) // 60:02d}:{total % 60:02d}"
+    return None
+
+
+TSO_COLOR_NAMES = {
+    "red": [255, 30, 30], "rød": [255, 30, 30],
+    "green": [30, 255, 60], "grønn": [30, 255, 60],
+    "blue": [30, 100, 255], "blå": [30, 100, 255],
+    "yellow": [255, 220, 40], "gul": [255, 220, 40],
+    "orange": [255, 130, 20],
+    "purple": [180, 60, 255], "lilla": [180, 60, 255],
+    "pink": [255, 80, 180], "rosa": [255, 80, 180],
+    "cyan": [30, 230, 255],
+    "warm": [255, 195, 120], "varm": [255, 195, 120],
+    "cool": [200, 225, 255], "kald": [200, 225, 255],
+    "white": [255, 255, 255], "hvit": [255, 255, 255],
+}
+
+
+def tso_smart_set(ent, val_args):
+    """Smart, domene-bevisst 'set <entitet> <handling/verdi> [ekstra]' som kaller riktige HA-tjenester."""
+    eid = ent["entity_id"]
+    dom = eid.split(".")[0]
+    attrs = ent.get("attributes") or {}
+    if not val_args:
+        return False, L(f"Missing action/value for {eid}", f"Mangler handling/verdi for {eid}")
+    a0 = val_args[0].strip().lower()
+    rest = val_args[1:]
+
+    # --- TIMER ---
+    if dom == "timer":
+        if a0 in ("on", "start"):
+            payload = {"entity_id": eid}
+            dur_txt = ""
+            if rest:
+                dur = parse_tso_duration("".join(rest))
+                if not dur:
+                    return False, L(f"Invalid duration: {' '.join(rest)} (e.g. 10m, 1h30m, 00:10:00)", f"Ugyldig varighet: {' '.join(rest)} (f.eks. 10m, 1h30m, 00:10:00)")
+                payload["duration"] = dur
+                dur_txt = f" ({dur})"
+            if ha_call_service("timer", "start", payload):
+                add_log_entry("DU", f"[TSO] timer.start {eid}{dur_txt}")
+                ha_get_single_state(eid)
+                return True, L(f"Started {eid}{dur_txt}", f"Startet {eid}{dur_txt}")
+            return False, L(f"Failed starting {eid}", f"Feil ved start av {eid}")
+        if a0 == "pause":
+            if ha_call_service("timer", "pause", {"entity_id": eid}):
+                ha_get_single_state(eid)
+                return True, L(f"Paused {eid}", f"Pauset {eid}")
+            return False, L(f"Failed pausing {eid}", f"Feil ved pause av {eid}")
+        if a0 in ("cancel", "off", "stop"):
+            if ha_call_service("timer", "cancel", {"entity_id": eid}):
+                ha_get_single_state(eid)
+                return True, L(f"Cancelled {eid}", f"Avbrøt {eid}")
+            return False, L(f"Failed cancelling {eid}", f"Feil ved avbryting av {eid}")
+        if a0 == "finish":
+            if ha_call_service("timer", "finish", {"entity_id": eid}):
+                ha_get_single_state(eid)
+                return True, L(f"Finished {eid}", f"Fullførte {eid}")
+            return False, L(f"Failed finishing {eid}", f"Feil ved fullføring av {eid}")
+        if a0 == "change" and rest:
+            dur = parse_tso_duration("".join(rest), allow_sign=True)
+            if not dur:
+                return False, L(f"Invalid delta duration: {' '.join(rest)}", f"Ugyldig tidsendring: {' '.join(rest)}")
+            if ha_call_service("timer", "change", {"entity_id": eid, "duration": dur}):
+                ha_get_single_state(eid)
+                return True, L(f"Changed {eid} by {dur}", f"Endret {eid} med {dur}")
+            return False, L(f"Failed changing {eid}", f"Feil ved endring av {eid}")
+        # Direkte +5m/-5m -> timer.change; direkte 10m -> timer.start
+        if a0[0] in ("+", "-"):
+            dur = parse_tso_duration("".join(val_args), allow_sign=True)
+            if dur and ha_call_service("timer", "change", {"entity_id": eid, "duration": dur}):
+                ha_get_single_state(eid)
+                return True, L(f"Changed {eid} by {dur}", f"Endret {eid} med {dur}")
+        direct_dur = parse_tso_duration("".join(val_args))
+        if direct_dur:
+            if ha_call_service("timer", "start", {"entity_id": eid, "duration": direct_dur}):
+                add_log_entry("DU", f"[TSO] timer.start {eid} ({direct_dur})")
+                ha_get_single_state(eid)
+                return True, L(f"Started {eid} ({direct_dur})", f"Startet {eid} ({direct_dur})")
+            return False, L(f"Failed starting {eid}", f"Feil ved start av {eid}")
+        return False, L("Timer usage: start|on [10m] | pause | cancel | finish | change +5m", "Timer-bruk: start|on [10m] | pause | cancel | finish | change +5m")
+
+    # --- MEDIA PLAYER ---
+    if dom == "media_player":
+        simple_m = {
+            "play": "media_play", "pause": "media_pause", "stop": "media_stop",
+            "toggle": "media_play_pause", "next": "media_next_track",
+            "prev": "media_previous_track", "previous": "media_previous_track",
+            "on": "turn_on", "off": "turn_off",
+        }
+        if a0 in simple_m:
+            srv = simple_m[a0]
+            if ha_call_service("media_player", srv, {"entity_id": eid}):
+                add_log_entry("DU", f"[TSO] {eid} → media_player.{srv}")
+                ha_get_single_state(eid)
+                return True, f"OK: {eid} → {a0}"
+            return False, f"Feil ved media_player.{srv}"
+        if a0 in ("mute", "unmute"):
+            val_m = (a0 == "mute")
+            if ha_call_service("media_player", "volume_mute", {"entity_id": eid, "is_volume_muted": val_m}):
+                ha_get_single_state(eid)
+                return True, f"OK: {eid} → {a0}"
+            return False, f"Feil ved {a0}"
+        if a0 in ("vol", "volume") and rest:
+            vs = rest[0].strip()
+            try:
+                v = float(vs[:-1]) / 100.0 if vs.endswith("%") else float(vs.replace(",", "."))
+                if v > 1.0:
+                    v = v / 100.0
+                v = max(0.0, min(1.0, v))
+            except ValueError:
+                return False, L(f"Invalid volume: {vs}", f"Ugyldig volum: {vs}")
+            if ha_call_service("media_player", "volume_set", {"entity_id": eid, "volume_level": v}):
+                ha_get_single_state(eid)
+                return True, f"OK: {eid} vol={int(round(v * 100))}%"
+            return False, L("Volume update failed", "Volumendring feilet")
+        if a0.endswith("%"):
+            return tso_smart_set(ent, ["vol", a0])
+        if a0 in ("source", "src", "kilde") and rest:
+            req_s = " ".join(rest).strip()
+            srcs = attrs.get("source_list") or []
+            matched = next((s for s in srcs if str(s).lower() == req_s.lower()), None) or next((s for s in srcs if req_s.lower() in str(s).lower()), req_s)
+            if ha_call_service("media_player", "select_source", {"entity_id": eid, "source": matched}):
+                ha_get_single_state(eid)
+                return True, f"OK: {eid} source={matched}"
+            return False, L(f"Could not select source '{matched}'", f"Kunne ikke velge kilde '{matched}'")
+        return False, L("Media usage: play|pause|stop|next|prev|mute|unmute|on|off|vol 40%|source <name>", "Media-bruk: play|pause|stop|next|prev|mute|unmute|on|off|vol 40%|source <navn>")
+
+    # --- LIGHT (støtter kombinasjoner: set light.stue on 60% 2700k / rgb 255,0,0 / red) ---
+    if dom == "light":
+        if a0 == "off":
+            ok = ha_call_service("light", "turn_off", {"entity_id": eid})
+            ha_get_single_state(eid)
+            return (ok, f"OK: {eid} → off" if ok else f"Feil på {eid}")
+        if a0 == "toggle":
+            ok = ha_call_service("light", "toggle", {"entity_id": eid})
+            ha_get_single_state(eid)
+            return (ok, f"OK: {eid} → toggle" if ok else f"Feil på {eid}")
+        payload = {"entity_id": eid}
+        i = 0
+        while i < len(val_args):
+            tok = val_args[i].strip().lower()
+            if tok == "on":
+                pass
+            elif tok.endswith("%"):
+                try:
+                    pct = max(0, min(100, float(tok[:-1])))
+                    if pct == 0 and len(val_args) == 1:
+                        ok = ha_call_service("light", "turn_off", {"entity_id": eid})
+                        ha_get_single_state(eid)
+                        return (ok, f"OK: {eid} → off" if ok else f"Feil på {eid}")
+                    payload["brightness"] = int(round(pct / 100.0 * 255))
+                except ValueError:
+                    return False, f"Ugyldig lysstyrke: {tok}"
+            elif tok.endswith("k") and tok[:-1].isdigit():
+                payload["color_temp_kelvin"] = int(tok[:-1])
+            elif tok == "rgb" and i + 1 < len(val_args):
+                i += 1
+                try:
+                    parts = [max(0, min(255, int(p.strip()))) for p in val_args[i].split(",")]
+                    if len(parts) != 3:
+                        return False, "Bruk rgb r,g,b (f.eks. rgb 255,100,40)"
+                    payload["rgb_color"] = parts
+                except ValueError:
+                    return False, f"Ugyldig RGB: {val_args[i]}"
+            elif tok in TSO_COLOR_NAMES:
+                payload["rgb_color"] = TSO_COLOR_NAMES[tok]
+            elif tok.isdigit():
+                payload["brightness"] = max(0, min(255, int(tok)))
+            else:
+                return False, L(f"Unknown light argument: {tok}", f"Ukjent lys-argument: {tok}")
+            i += 1
+        if ha_call_service("light", "turn_on", payload):
+            add_log_entry("DU", f"[TSO] light.turn_on {payload}")
+            ha_get_single_state(eid)
+            return True, f"OK: {eid} → {payload}"
+        return False, f"Feil på {eid}"
+
+    # --- CLIMATE ---
+    if dom == "climate":
+        if a0 == "preset" and rest:
+            p_req = " ".join(rest)
+            pmodes = attrs.get("preset_modes") or []
+            pm = next((m for m in pmodes if str(m).lower() == p_req.lower()), p_req)
+            ok = ha_call_service("climate", "set_preset_mode", {"entity_id": eid, "preset_mode": pm})
+            ha_get_single_state(eid)
+            return (ok, f"OK: {eid} preset={pm}" if ok else f"Feil ved preset på {eid}")
+        if a0 == "fan" and rest:
+            f_req = " ".join(rest)
+            fmodes = attrs.get("fan_modes") or []
+            fm = next((m for m in fmodes if str(m).lower() == f_req.lower()), f_req)
+            ok = ha_call_service("climate", "set_fan_mode", {"entity_id": eid, "fan_mode": fm})
+            ha_get_single_state(eid)
+            return (ok, f"OK: {eid} fan={fm}" if ok else f"Feil ved fan på {eid}")
+        if a0 == "swing" and rest:
+            s_req = " ".join(rest)
+            ok = ha_call_service("climate", "set_swing_mode", {"entity_id": eid, "swing_mode": s_req})
+            ha_get_single_state(eid)
+            return (ok, f"OK: {eid} swing={s_req}" if ok else f"Feil ved swing på {eid}")
+        # Tall -> temperatur
+        try:
+            tv = float(a0.rstrip("°c").replace(",", "."))
+            ok = ha_call_service("climate", "set_temperature", {"entity_id": eid, "temperature": tv})
+            ha_get_single_state(eid)
+            return (ok, f"OK: {eid} temp={tv}°" if ok else f"Feil ved temp på {eid}")
+        except ValueError:
+            pass
+        # HVAC-modus
+        hmodes = [str(m) for m in (attrs.get("hvac_modes") or ["heat", "cool", "auto", "heat_cool", "dry", "fan_only", "off"])]
+        hm = next((m for m in hmodes if m.lower() == a0), None)
+        if hm:
+            ok = ha_call_service("climate", "set_hvac_mode", {"entity_id": eid, "hvac_mode": hm})
+            ha_get_single_state(eid)
+            return (ok, f"OK: {eid} hvac={hm}" if ok else f"Feil ved hvac på {eid}")
+        return False, L(f"Climate usage: <temp> | {'|'.join(hmodes)} | preset <p> | fan <f>", f"Klima-bruk: <temp> | {'|'.join(hmodes)} | preset <p> | fan <f>")
+
+    # --- LOCK ---
+    if dom == "lock":
+        if a0 in ("lock", "on", "lås"):
+            ok = ha_call_service("lock", "lock", {"entity_id": eid})
+            ha_get_single_state(eid)
+            return (ok, L(f"Locked {eid}", f"Låste {eid}") if ok else f"Feil på {eid}")
+        if a0 in ("unlock", "off", "åpne", "lås_opp"):
+            ok = ha_call_service("lock", "unlock", {"entity_id": eid})
+            ha_get_single_state(eid)
+            return (ok, L(f"Unlocked {eid}", f"Låste opp {eid}") if ok else f"Feil på {eid}")
+        if a0 == "open":
+            ok = ha_call_service("lock", "open", {"entity_id": eid})
+            ha_get_single_state(eid)
+            return (ok, f"OK: {eid} → open" if ok else f"Feil på {eid}")
+        return False, "Bruk: lock | unlock | open"
+
+    # --- COVER ---
+    if dom == "cover":
+        if a0 in ("open", "on"):
+            ok = ha_call_service("cover", "open_cover", {"entity_id": eid})
+            ha_get_single_state(eid)
+            return (ok, f"OK: {eid} → open" if ok else f"Feil på {eid}")
+        if a0 in ("close", "off"):
+            ok = ha_call_service("cover", "close_cover", {"entity_id": eid})
+            ha_get_single_state(eid)
+            return (ok, f"OK: {eid} → close" if ok else f"Feil på {eid}")
+        if a0 == "stop":
+            ok = ha_call_service("cover", "stop_cover", {"entity_id": eid})
+            ha_get_single_state(eid)
+            return (ok, f"OK: {eid} → stop" if ok else f"Feil på {eid}")
+        if a0 == "toggle":
+            ok = ha_call_service("cover", "toggle", {"entity_id": eid})
+            ha_get_single_state(eid)
+            return (ok, f"OK: {eid} → toggle" if ok else f"Feil på {eid}")
+        try:
+            pos = max(0, min(100, int(float(a0.rstrip("%")))))
+            ok = ha_call_service("cover", "set_cover_position", {"entity_id": eid, "position": pos})
+            ha_get_single_state(eid)
+            return (ok, f"OK: {eid} pos={pos}%" if ok else f"Feil på {eid}")
+        except ValueError:
+            return False, "Bruk: open | close | stop | 0-100%"
+
+    # --- FAN ---
+    if dom == "fan":
+        if a0 in ("on", "off", "toggle"):
+            srv = "turn_on" if a0 == "on" else ("turn_off" if a0 == "off" else "toggle")
+            ok = ha_call_service("fan", srv, {"entity_id": eid})
+            ha_get_single_state(eid)
+            return (ok, f"OK: {eid} → {a0}" if ok else f"Feil på {eid}")
+        try:
+            pct = max(0, min(100, int(float(a0.rstrip("%")))))
+            ok = ha_call_service("fan", "set_percentage", {"entity_id": eid, "percentage": pct})
+            ha_get_single_state(eid)
+            return (ok, f"OK: {eid} → {pct}%" if ok else f"Feil på {eid}")
+        except ValueError:
+            return False, "Bruk: on | off | toggle | 0-100%"
+
+    # --- SWITCH / INPUT_BOOLEAN ---
+    if dom in ("switch", "input_boolean"):
+        if a0 in ("on", "off", "toggle"):
+            srv = "turn_on" if a0 == "on" else ("turn_off" if a0 == "off" else "toggle")
+            ok = ha_call_service(dom, srv, {"entity_id": eid})
+            ha_get_single_state(eid)
+            return (ok, f"OK: {eid} → {a0}" if ok else f"Feil på {eid}")
+        return False, "Bruk: on | off | toggle"
+
+    # --- NUMBER / INPUT_NUMBER ---
+    if dom in ("input_number", "number"):
+        try:
+            if a0[0] in ("+", "-"):
+                base = float(ent.get("state") or 0)
+                nv = base + float(a0.replace(",", "."))
+            else:
+                nv = float(a0.replace(",", "."))
+            if attrs.get("min") is not None:
+                nv = max(float(attrs["min"]), nv)
+            if attrs.get("max") is not None:
+                nv = min(float(attrs["max"]), nv)
+            ok = ha_call_service(dom, "set_value", {"entity_id": eid, "value": nv})
+            ha_get_single_state(eid)
+            return (ok, f"OK: {eid} = {nv:g}" if ok else f"Feil på {eid}")
+        except ValueError:
+            return False, L(f"Invalid number: {a0}", f"Ugyldig tall: {a0}")
+
+    # --- SELECT / INPUT_SELECT ---
+    if dom in ("input_select", "select"):
+        req_o = " ".join(val_args).strip()
+        opts = attrs.get("options") or []
+        matched = next((o for o in opts if str(o).lower() == req_o.lower()), None) or next((o for o in opts if req_o.lower() in str(o).lower()), req_o)
+        ok = ha_call_service(dom, "select_option", {"entity_id": eid, "option": matched})
+        ha_get_single_state(eid)
+        return (ok, f"OK: {eid} = {matched}" if ok else f"Feil på {eid}")
+
+    # --- TEXT / INPUT_TEXT ---
+    if dom in ("input_text", "text"):
+        txt = " ".join(val_args)
+        ok = ha_call_service(dom, "set_value", {"entity_id": eid, "value": txt})
+        ha_get_single_state(eid)
+        return (ok, f"OK: {eid} = '{txt[:32]}'" if ok else f"Feil på {eid}")
+
+    # --- SCENE / SCRIPT / AUTOMATION / BUTTON / VACUUM ---
+    if dom == "scene":
+        payload = {"entity_id": eid}
+        if rest:
+            try:
+                payload["transition"] = max(0.0, float(rest[0].lower().rstrip("s").replace(",", ".")))
+            except ValueError:
+                pass
+        elif a0 not in ("on", "activate", "start"):
+            try:
+                payload["transition"] = max(0.0, float(a0.rstrip("s").replace(",", ".")))
+            except ValueError:
+                pass
+        ok = ha_call_service("scene", "turn_on", payload)
+        ha_get_single_state(eid)
+        return (ok, f"OK: activated {eid}" if ok else f"Feil på {eid}")
+    if dom == "script":
+        srv = "turn_off" if a0 in ("off", "stop") else "turn_on"
+        ok = ha_call_service("script", srv, {"entity_id": eid})
+        ha_get_single_state(eid)
+        return (ok, f"OK: {eid} → {srv}" if ok else f"Feil på {eid}")
+    if dom == "automation":
+        srv = "trigger" if a0 == "trigger" else ("turn_on" if a0 in ("on", "enable") else ("turn_off" if a0 in ("off", "disable") else "toggle"))
+        ok = ha_call_service("automation", srv, {"entity_id": eid})
+        ha_get_single_state(eid)
+        return (ok, f"OK: {eid} → {srv}" if ok else f"Feil på {eid}")
+    if dom in ("button", "input_button"):
+        ok = ha_call_service(dom, "press", {"entity_id": eid})
+        ha_get_single_state(eid)
+        return (ok, f"OK: pressed {eid}" if ok else f"Feil på {eid}")
+    if dom == "vacuum":
+        vmap = {"start": "start", "on": "start", "pause": "pause", "stop": "stop", "dock": "return_to_base", "home": "return_to_base", "off": "return_to_base", "locate": "locate"}
+        srv = vmap.get(a0)
+        if not srv:
+            return False, "Bruk: start | pause | stop | dock | locate"
+        ok = ha_call_service("vacuum", srv, {"entity_id": eid})
+        ha_get_single_state(eid)
+        return (ok, f"OK: {eid} → {srv}" if ok else f"Feil på {eid}")
+
+    return False, L(f"Domain '{dom}' is read-only. Use 'set debug {eid} <state>' to override raw state.", f"Domene '{dom}' kan ikke styres direkte. Bruk 'set debug {eid} <status>' for rå REST-overstyring.")
+
+
 def tso_rank_entity_suggestions(cmd, query, prefix_head, needs_more=False, max_items=60):
     """Live-filtrerer og rangerer HA-entiteter for TSO-forslagslisten.
     Fungerer både uten domene (søker i ID, navn og område) og ekstra presist med domene først."""
     q = (query or "").strip().lower()
     strict_domains = {
+        "timer": {"timer"},
+        "media": {"media_player"},
+        "lock": {"lock"},
+        "unlock": {"lock"},
         "scene": {"scene"},
         "activate": {"scene"},
         "run": {"script"},
         "trigger": {"automation"},
-        "press": {"button"},
+        "press": {"button", "input_button"},
         "dim": {"light"},
         "temp": {"climate"},
         "vol": {"media_player"},
         "pos": {"cover"},
     }.get(cmd)
-    prefer_controllable = cmd in ("on", "off", "toggle")
+    prefer_controllable = cmd in ("on", "off", "toggle", "set", "ctrl")
 
     with entities_lock:
         all_ents = list(entities)
         area_lookup = dict(entity_area_map)
+
+    if cmd == "unfav":
+        fl = list(config.get("favorites", []))
+        out = []
+        for eid in fl:
+            if not q or q in eid.lower():
+                e = entity_by_id.get(eid, {})
+                st = str(e.get("state", "?"))
+                fname = str(e.get("attributes", {}).get("friendly_name", ""))
+                out.append({
+                    "insert": prefix_head + eid,
+                    "label": eid,
+                    "desc": fname,
+                    "badge": f"[★ {st}]",
+                    "needs_more": False,
+                })
+        return out
 
     if cmd == "unwatch":
         wl = list(config.get("watchlist", []))
@@ -9881,6 +10311,116 @@ def tso_rank_entity_suggestions(cmd, query, prefix_head, needs_more=False, max_i
     return [item[1] for item in scored[:max_items]]
 
 
+def _tso_dynamic_entity_action_suggestions(ent, q, prefix_head):
+    """Bygger skreddersydde arg-2 forslag basert på entitetens domene og live attributter."""
+    if not ent:
+        return []
+    eid = ent["entity_id"]
+    dom = eid.split(".")[0]
+    attrs = ent.get("attributes") or {}
+    opts = []  # (token, desc, needs_more)
+
+    if dom == "timer":
+        opts = [
+            ("start", L("Start timer (opt. duration e.g. 10m)", "Start timer (valgfri tid f.eks. 10m)"), True),
+            ("on", L("Start timer (alias for start, opt. 10m)", "Start timer (alias for start, ev. 10m)"), True),
+            ("pause", L("Pause running timer", "Pause aktiv timer"), False),
+            ("cancel", L("Cancel timer", "Avbryt timer"), False),
+            ("finish", L("Finish timer immediately", "Fullfør timer nå"), False),
+            ("change", L("Add/subtract time (e.g. +5m / -2m)", "Legg til/trekk fra tid (f.eks. +5m / -2m)"), True),
+        ]
+    elif dom == "media_player":
+        opts = [
+            ("play", L("Play media", "Spill av"), False),
+            ("pause", L("Pause media", "Pause"), False),
+            ("stop", L("Stop playback", "Stopp"), False),
+            ("next", L("Next track", "Neste spor"), False),
+            ("prev", L("Previous track", "Forrige spor"), False),
+            ("mute", L("Mute audio", "Demp lyd"), False),
+            ("unmute", L("Unmute audio", "Slå på lyd"), False),
+            ("vol", L("Set volume (e.g. 40%)", "Sett volum (f.eks. 40%)"), True),
+            ("source", L("Select source/input", "Velg kilde/inngang"), True),
+            ("on", L("Power on", "Slå på"), False),
+            ("off", L("Power off", "Slå av"), False),
+        ]
+    elif dom == "light":
+        opts = [
+            ("on", L("Turn on (opt. % / K / color)", "Slå på (ev. % / K / farge)"), False),
+            ("off", L("Turn off", "Slå av"), False),
+            ("toggle", L("Toggle light", "Veksle lys"), False),
+            ("100%", L("Full brightness", "Full lysstyrke"), False),
+            ("75%", L("75% brightness", "75 % lysstyrke"), False),
+            ("50%", L("50% brightness", "50 % lysstyrke"), False),
+            ("25%", L("25% brightness", "25 % lysstyrke"), False),
+            ("10%", L("Nightlight (10%)", "Nattlys (10 %)"), False),
+            ("2700k", L("Warm white (2700K)", "Varmhvit (2700K)"), False),
+            ("4000k", L("Neutral white (4000K)", "Nøytral hvit (4000K)"), False),
+            ("rgb", L("Set RGB color (r,g,b)", "Sett RGB-farge (r,g,b)"), True),
+        ]
+    elif dom == "climate":
+        for hm in (attrs.get("hvac_modes") or ["heat", "cool", "auto", "off"]):
+            opts.append((str(hm), f"HVAC: {hm}", False))
+        for t in ("18", "20", "21", "22", "23", "24"):
+            opts.append((t, f"{L('Setpoint', 'Måltemp')}: {t} °C", False))
+        if attrs.get("preset_modes"):
+            opts.append(("preset", L("Set preset mode", "Sett forhåndsvalg"), True))
+        if attrs.get("fan_modes"):
+            opts.append(("fan", L("Set fan mode", "Sett viftemodus"), True))
+    elif dom == "lock":
+        opts = [
+            ("lock", L("Lock door", "Lås døren"), False),
+            ("unlock", L("Unlock door", "Lås opp døren"), False),
+            ("open", L("Open latch", "Åpne lås"), False),
+        ]
+    elif dom == "cover":
+        opts = [
+            ("open", L("Open cover", "Åpne cover"), False),
+            ("close", L("Close cover", "Lukk cover"), False),
+            ("stop", L("Stop cover", "Stopp cover"), False),
+            ("100%", L("100% open", "100 % åpen"), False),
+            ("50%", L("50% open", "50 % åpen"), False),
+            ("0%", L("0% closed", "0 % lukket"), False),
+        ]
+    elif dom == "fan":
+        opts = [("on", "On", False), ("off", "Off", False), ("25%", "25%", False), ("50%", "50%", False), ("75%", "75%", False), ("100%", "100%", False)]
+    elif dom in ("switch", "input_boolean"):
+        opts = [("on", L("Turn on", "Slå på"), False), ("off", L("Turn off", "Slå av"), False), ("toggle", L("Toggle", "Veksle"), False)]
+    elif dom in ("input_select", "select"):
+        for o in (attrs.get("options") or []):
+            o_s = str(o)
+            ins = f'"{o_s}"' if " " in o_s else o_s
+            opts.append((ins, f"Option: {o_s}", False))
+    elif dom in ("input_number", "number"):
+        st_v = str(ent.get("state", "0"))
+        mn, mx = attrs.get("min", ""), attrs.get("max", "")
+        opts = [(st_v, f"{L('Current', 'Nåværende')} ({mn}..{mx})", False), ("+1", "+1", False), ("-1", "-1", False)]
+    elif dom == "vacuum":
+        opts = [("start", "Start", False), ("pause", "Pause", False), ("dock", L("Return to dock", "Tilbake til dokk"), False), ("locate", L("Locate", "Finn"), False)]
+    elif dom == "automation":
+        opts = [("trigger", L("Trigger now", "Utløs nå"), False), ("on", L("Enable", "Aktiver"), False), ("off", L("Disable", "Deaktiver"), False)]
+    elif dom == "scene":
+        opts = [("on", L("Activate scene", "Aktiver scene"), False), ("2s", L("Fade 2s", "Fade 2s"), False), ("5s", L("Fade 5s", "Fade 5s"), False)]
+    elif dom == "script":
+        opts = [("run", L("Run script", "Kjør script"), False), ("stop", L("Stop script", "Stopp script"), False)]
+    elif dom in ("button", "input_button"):
+        opts = [("press", L("Press button", "Trykk knapp"), False)]
+    else:
+        opts = [("on", "on", False), ("off", "off", False)]
+
+    out = []
+    for tok, desc, nm in opts:
+        if not q or tok.lower().strip('"').startswith(q) or q in tok.lower():
+            out.append({
+                "insert": prefix_head + tok + (" " if nm else ""),
+                "label": tok.strip('"'),
+                "desc": desc,
+                "badge": f"[{dom[:5].upper()}]",
+                "needs_more": nm,
+                "auto_accept": False,
+            })
+    return out
+
+
 def tso_get_suggestions(buffer):
     """Bygger live forslagsliste (kommandoer, entiteter, verdier, temaer, profiler, sider) for TSO."""
     raw = buffer or ""
@@ -9919,8 +10459,62 @@ def tso_get_suggestions(buffer):
 
     # 2) Argument 1-posisjon
     if arg_idx == 1:
-        if cmd in ("on", "off", "toggle", "scene", "activate", "run", "trigger", "press", "go", "insp", "watch", "unwatch", "export", "refs"):
+        if cmd in ("on", "off", "toggle", "lock", "unlock", "scene", "activate", "run", "trigger", "press", "go", "insp", "ctrl", "fav", "unfav", "history", "watch", "unwatch", "export", "refs"):
             return tso_rank_entity_suggestions(cmd, cur_arg, prefix_head, needs_more=False)
+        if cmd in ("timer", "media", "dim", "temp", "vol", "pos", "rawset"):
+            return tso_rank_entity_suggestions(cmd, cur_arg, prefix_head, needs_more=True)
+        if cmd == "set":
+            out_s = []
+            q_l = cur_arg.lower()
+            if not q_l or "debug".startswith(q_l):
+                out_s.append({
+                    "insert": prefix_head + "debug ",
+                    "label": "debug",
+                    "desc": L("Debug REST state override: set debug <entity_id> <state>", "Debug REST state-overstyring: set debug <entity_id> <status>"),
+                    "badge": "[DBG]",
+                    "needs_more": True,
+                    "auto_accept": False,
+                })
+            out_s.extend(tso_rank_entity_suggestions("set", cur_arg, prefix_head, needs_more=True))
+            return out_s[:60]
+        if cmd in ("readonly", "ro"):
+            q = cur_arg.lower()
+            ro_opts = [
+                ("on", L("Enable local Read-Only lock", "Aktiver lokal Read-Only-lås")),
+                ("off", L("Unlock Read-Only (PIN if set)", "Lås opp Read-Only (PIN hvis satt)")),
+                ("toggle", L("Toggle Read-Only mode", "Bytt Read-Only-modus")),
+            ]
+            return [
+                {"insert": prefix_head + o, "label": o, "desc": d, "badge": "[RO]", "needs_more": False}
+                for o, d in ro_opts if not q or o.startswith(q)
+            ]
+        if cmd == "wall":
+            q = cur_arg.lower()
+            boards = wallboards_data.get("boards", [])
+            return [
+                {
+                    "insert": prefix_head + (f'"{b.get("name", "")}"' if " " in str(b.get("name", "")) else str(b.get("name", ""))),
+                    "label": str(b.get("name", f"Board {i + 1}")),
+                    "desc": f"Grid {b.get('grid', '3x3')}",
+                    "badge": "[WALL]",
+                    "needs_more": False,
+                }
+                for i, b in enumerate(boards)
+                if not q or q in str(b.get("name", "")).lower()
+            ]
+        if cmd == "todo":
+            q = cur_arg.lower()
+            td_opts = [
+                ("add ", L("Add item: todo add <list> <text>", "Legg til: todo add <liste> <tekst>"), True),
+                ("done ", L("Complete item: todo done <list> <text>", "Kryss av: todo done <liste> <tekst>"), True),
+                ("del ", L("Delete item: todo del <list> <text>", "Slett: todo del <liste> <tekst>"), True),
+                ("clear ", L("Clear completed items: todo clear <list>", "Rydd fullførte: todo clear <liste>"), True),
+                ("list ", L("Show open items in list: todo list <list>", "Vis åpne punkter: todo list <liste>"), True),
+            ]
+            return [
+                {"insert": prefix_head + lbl, "label": lbl.strip(), "desc": d, "badge": "[TODO]", "needs_more": nm}
+                for lbl, d, nm in td_opts if not q or lbl.startswith(q)
+            ]
         if cmd == "traces":
             q_tr = cur_arg.lower()
             out_tr = []
@@ -9961,8 +10555,6 @@ def tso_get_suggestions(buffer):
                         "needs_more": False,
                     })
             return out[:40]
-        if cmd in ("dim", "temp", "vol", "pos", "set"):
-            return tso_rank_entity_suggestions(cmd, cur_arg, prefix_head, needs_more=True)
         if cmd == "lang":
             q = cur_arg.lower()
             langs = [
@@ -10047,7 +10639,7 @@ def tso_get_suggestions(buffer):
                 ]
         return []
 
-    # 3) Argument 2-posisjon (smarte verdiforslag etter at entitet er valgt!)
+    # 3) Argument 2-posisjon (smarte, entitet-spesifikke verdiforslag!)
     if arg_idx >= 2 and cmd == "find":
         for pfx in ("state:", "state=", "s:", "s=", "!=", "="):
             if cur_arg.lower().startswith(pfx):
@@ -10063,22 +10655,89 @@ def tso_get_suggestions(buffer):
                     for st_val, cnt in get_active_state_counts()
                     if not q or q in st_val.lower()
                 ][:30]
+
     if arg_idx == 2:
         q = cur_arg.lower()
+        if cmd == "set" and parts[1].lower() == "debug":
+            return tso_rank_entity_suggestions("rawset", cur_arg, prefix_head, needs_more=True)
+        if cmd in ("set", "timer", "media"):
+            pref_d = {"timer"} if cmd == "timer" else ({"media_player"} if cmd == "media" else None)
+            ent = resolve_entity_arg(parts[1], preferred_domains=pref_d)
+            if ent:
+                return _tso_dynamic_entity_action_suggestions(ent, q, prefix_head)
+        if cmd == "todo":
+            td_sub = parts[1].lower()
+            need_txt = td_sub in ("add", "done", "del")
+            out_td = []
+            for tl in get_todo_entities():
+                eid = tl["entity_id"]
+                fn = str(tl.get("attributes", {}).get("friendly_name", eid))
+                if not q or q in eid.lower() or q in fn.lower():
+                    out_td.append({
+                        "insert": prefix_head + eid + (" " if need_txt else ""),
+                        "label": eid,
+                        "desc": fn,
+                        "badge": f"[{tl.get('state', '0')}]",
+                        "needs_more": need_txt,
+                    })
+            return out_td[:30]
         val_presets = {
             "scene": [("1", L("Transition: 1 sec", "Overgang: 1 sek")), ("2", L("Transition: 2 sec", "Overgang: 2 sek")), ("5", L("Transition: 5 sec", "Overgang: 5 sek")), ("10", L("Transition: 10 sec", "Overgang: 10 sek"))],
             "activate": [("1", L("Transition: 1 sec", "Overgang: 1 sek")), ("2", L("Transition: 2 sec", "Overgang: 2 sek")), ("5", L("Transition: 5 sec", "Overgang: 5 sek")), ("10", L("Transition: 10 sec", "Overgang: 10 sek"))],
+            "history": [("6", L("Last 6 hours", "Siste 6 timer")), ("24", L("Last 24 hours", "Siste 24 timer")), ("72", L("Last 72 hours", "Siste 72 timer"))],
             "dim": [("100%", L("Full brightness", "Full lysstyrke")), ("75%", L("High", "Høy")), ("50%", L("Half", "Halv")), ("25%", L("Dimmed", "Dempet")), ("10%", L("Nightlight", "Nattlys")), ("0%", L("Turn off", "Slå av"))],
             "temp": [("18", "18 °C"), ("20", "20 °C"), ("21", "21 °C"), ("22", "22 °C"), ("23", "23 °C"), ("24", "24 °C")],
             "vol": [("100%", L("Max", "Maks")), ("70%", L("High", "Høy")), ("50%", L("Medium", "Middels")), ("30%", L("Low", "Lav")), ("15%", L("Quiet", "Stille")), ("0%", "Mute")],
             "pos": [("100", L("Fully open", "Helt åpen")), ("75", "75 %"), ("50", L("Half open", "Halvåpen")), ("25", "25 %"), ("0", L("Fully closed", "Helt lukket"))],
-            "set": [("on", "State: on"), ("off", "State: off"), ("home", "State: home"), ("not_home", "State: not_home"), ("open", "State: open"), ("closed", "State: closed")],
+            "rawset": [("on", "State: on"), ("off", "State: off"), ("home", "State: home"), ("not_home", "State: not_home"), ("open", "State: open"), ("closed", "State: closed")],
         }
         if cmd in val_presets:
             return [
                 {"insert": prefix_head + v, "label": v, "desc": d, "badge": L("[VAL]", "[VERDI]"), "needs_more": False, "auto_accept": False}
                 for v, d in val_presets[cmd] if not q or v.lower().startswith(q)
             ]
+
+    # 4) Argument 3-posisjon (varighet for timer, kilde/volum for media, preset/fan for klima, RGB for lys, rå state for set debug)
+    if arg_idx == 3:
+        q = cur_arg.lower()
+        if cmd == "set" and parts[1].lower() == "debug":
+            return [
+                {"insert": prefix_head + v, "label": v, "desc": f"Raw state: {v}", "badge": "[DBG]", "needs_more": False, "auto_accept": False}
+                for v in ("on", "off", "home", "not_home", "open", "closed", "unavailable")
+                if not q or v.startswith(q)
+            ]
+        if cmd in ("set", "timer", "media"):
+            pref_d = {"timer"} if cmd == "timer" else ({"media_player"} if cmd == "media" else None)
+            ent = resolve_entity_arg(parts[1], preferred_domains=pref_d)
+            sub_a = parts[2].lower() if len(parts) >= 3 else ""
+            if ent:
+                dom = ent["entity_id"].split(".")[0]
+                attrs = ent.get("attributes") or {}
+                if dom == "timer" and sub_a in ("on", "start"):
+                    durs = [("1m", "00:01:00"), ("5m", "00:05:00"), ("10m", "00:10:00"), ("15m", "00:15:00"), ("30m", "00:30:00"), ("1h", "01:00:00")]
+                    return [{"insert": prefix_head + d, "label": d, "desc": t, "badge": "[DUR]", "needs_more": False, "auto_accept": False} for d, t in durs if not q or d.startswith(q)]
+                if dom == "timer" and sub_a == "change":
+                    durs = [("+1m", "+1 min"), ("+5m", "+5 min"), ("+10m", "+10 min"), ("-1m", "-1 min"), ("-5m", "-5 min")]
+                    return [{"insert": prefix_head + d, "label": d, "desc": t, "badge": "[DELTA]", "needs_more": False, "auto_accept": False} for d, t in durs if not q or d.startswith(q)]
+                if dom == "media_player" and sub_a in ("source", "src", "kilde"):
+                    srcs = attrs.get("source_list") or []
+                    out_src = []
+                    for s in srcs:
+                        s_str = str(s)
+                        if not q or q in s_str.lower():
+                            ins = f'"{s_str}"' if " " in s_str else s_str
+                            out_src.append({"insert": prefix_head + ins, "label": s_str, "desc": L("Media source", "Mediekilde"), "badge": "[SRC]", "needs_more": False, "auto_accept": False})
+                    return out_src[:30]
+                if dom == "media_player" and sub_a in ("vol", "volume"):
+                    vols = [("100%", "Max"), ("70%", "High"), ("50%", "Mid"), ("30%", "Low"), ("15%", "Quiet"), ("0%", "Mute")]
+                    return [{"insert": prefix_head + v, "label": v, "desc": d, "badge": "[VOL]", "needs_more": False, "auto_accept": False} for v, d in vols if not q or v.startswith(q)]
+                if dom == "climate" and sub_a == "preset":
+                    return [{"insert": prefix_head + str(p), "label": str(p), "desc": "Preset", "badge": "[PRE]", "needs_more": False, "auto_accept": False} for p in (attrs.get("preset_modes") or []) if not q or q in str(p).lower()]
+                if dom == "climate" and sub_a == "fan":
+                    return [{"insert": prefix_head + str(f), "label": str(f), "desc": "Fan", "badge": "[FAN]", "needs_more": False, "auto_accept": False} for f in (attrs.get("fan_modes") or []) if not q or q in str(f).lower()]
+                if dom == "light" and sub_a == "rgb":
+                    rgbs = [("255,30,30", "Red"), ("30,255,60", "Green"), ("30,100,255", "Blue"), ("255,195,120", "Warm"), ("180,60,255", "Purple")]
+                    return [{"insert": prefix_head + v, "label": v, "desc": d, "badge": "[RGB]", "needs_more": False, "auto_accept": False} for v, d in rgbs if not q or v.startswith(q) or q in d.lower()]
     return []
 
 
@@ -10132,15 +10791,24 @@ def execute_tso_command(stdscr, cmd_line, state, _macro_depth=0):
 
     if cmd == "help":
         tso_help = [
+            f"set <entity> <val/act> [extra]   : {L('Smart control (e.g. set timer.x on 10m, set media_player.tv pause)', 'Smart styring (f.eks. set timer.x on 10m, set media_player.tv pause)')}",
+            f"set debug <id> <state> | rawset  : {L('Raw REST debug state override', 'Rå REST debug state-overstyring')}",
+            f"timer <id> <on|pause|cancel|change> [10m] : {L('Control timer.* directly', 'Styr timer.* direkte')}",
+            f"media <id> <play|pause|next|vol|source>   : {L('Control media_player.* directly', 'Styr media_player.* direkte')}",
+            f"lock <id>  |  unlock <id>        : {L('Lock / unlock physical lock.* door locks', 'Lås / lås opp fysiske lock.* dørlåser')}",
+            f"readonly <on|off|toggle> | ro    : {L('Toggle local Read-Only write protection', 'Slå på/av lokal Read-Only skrivebeskyttelse')}",
             f"on / off / toggle <entity_id>    : {L('Turn on, off, or toggle entity', 'Slå på, av eller bytt tilstand')}",
             f"scene / activate <scene> [sec]   : {L('Activate scene (opt. transition seconds)', 'Aktiver scene (valgfri transition i sek)')}",
             f"run <script> | trigger <auto>    : {L('Run script / trigger automation', 'Kjør script / utløs automasjon')}",
-            f"press <button_id>                : {L('Press a button entity', 'Trykk på en button-entitet')}",
+            f"press <button_id>                : {L('Press a button / input_button entity', 'Trykk på en button / input_button-entitet')}",
             f"dim <light_id> <0-100%|0-255>    : {L('Set brightness (e.g. dim light.living 50%)', 'Sett lysstyrke (f.eks. dim light.stue 50%)')}",
             f"temp <climate_id> <temp>         : {L('Set temperature (e.g. temp climate.living 22)', 'Sett temperatur (f.eks. temp climate.stue 22)')}",
             f"vol <media_id> <0-100%|0.0-1.0>  : {L('Set volume (e.g. vol media_player.tv 35%)', 'Sett volum (f.eks. vol media_player.tv 35%)')}",
             f"pos <cover_id> <0-100>           : {L('Set cover position', 'Sett cover-posisjon')}",
-            f"set <entity_id> <new_state>      : {L('Debug REST state override', 'Debug REST state override')}",
+            f"ctrl <id>  |  history <id> [24]  : {L('Open Touch Control popup / History chart', 'Åpne Kontroll-popup / Historikkgraf')}",
+            f"todo [add|done|del|clear|list]   : {L('Open or edit HA To-Do lists', 'Åpne eller rediger HA To-Do-lister')}",
+            f"wall [board]  |  kiosk [on|off]  : {L('Open Wallboard / toggle Kiosk fullscreen', 'Åpne Wallboard / slå på/av Kiosk-fullskjerm')}",
+            f"fav <id>  |  unfav <id>          : {L('Add / remove entity from Favorites', 'Legg til / fjern entitet fra Favoritter')}",
             f"call <dom.service> [json]        : {L('Call any HA service', 'Kall vilkårlig HA-tjeneste')}",
             f"go <entity_id>  |  find <text>   : {L('Open entity / search (supports state:heat, =on)', 'Åpne entitet / søk (støtter state:heat, =on)')}",
             f"state <status>  |  refs <id>     : {L('Filter by state / XREF entity reference finder', 'Filtrer på status / XREF referansefinner')}",
@@ -10149,7 +10817,7 @@ def execute_tso_command(stdscr, cmd_line, state, _macro_depth=0):
             f"macro add/del/list | :<name>     : {L('Create & run custom multi-command macros', 'Lag og kjør egne flertrinns-makroer')}",
             f"watch <id>  |  unwatch <id|all>  : {L('Monitor entity in live Watch bar', 'Overvåk entitet i live Watch-stripe')}",
             f"theme <name>  |  profile <name>  : {L('Switch theme or HA profile', 'Bytt tema eller HA-profil')}",
-            f"lang <en|no>                     : {L('Switch language (English / Norwegian)', 'Bytt språk (Engelsk / Norsk)')}",
+            f"lang <en|no>  |  check           : {L('Switch language / Run HA config validation', 'Bytt språk / Kjør HA konfig-validering')}",
             f"page <console|inspector|sysmon|wallboard|todo> : {L('Switch active page', 'Bytt aktiv side')}",
             f"tmpl <jinja2>                    : {L('Evaluate Jinja2 template directly', 'Evaluer Jinja2-mal direkte')}",
             f"events  |  errlog  |  refresh    : {L('Open Event Monitor / Error Log / Refresh', 'Åpne Event-monitor / Error Log / Oppdater')}",
@@ -10163,16 +10831,299 @@ def execute_tso_command(stdscr, cmd_line, state, _macro_depth=0):
         state["ha_ok"] = refresh_ha_data()
         return True, L("Refreshed states, areas, and server info.", "Oppdaterte states, områder og serverinfo.")
 
-    if cmd == "lock":
-        set_read_only(True)
-        add_log_entry("DU", L("[TSO] Read-Only mode ENABLED (local to Retro-UI)", "[TSO] Read-Only-mode AKTIVERT (lokalt i Retro-UI)"))
-        return True, L("Read-Only ENABLED (write-protected in Retro-UI).", "Read-Only AKTIVERT (skrivebeskyttet i Retro-UI).")
+    if cmd == "check":
+        ok, msg = ha_check_config()
+        add_log_entry("DU", f"[TSO] check_config: {msg}")
+        return ok, msg
 
-    if cmd == "unlock":
-        if not is_read_only():
-            return True, L("Already unlocked.", "Allerede ulåst.")
-        msg = toggle_read_only_dialog(stdscr)
-        return (not is_read_only()), msg
+    if cmd in ("readonly", "ro"):
+        sub = args[0].lower() if args else "toggle"
+        if sub in ("on", "enable", "true", "1", "på"):
+            set_read_only(True)
+            add_log_entry("DU", L("[TSO] Read-Only mode ENABLED (local to Retro-UI)", "[TSO] Read-Only-mode AKTIVERT (lokalt i Retro-UI)"))
+            return True, L("Read-Only ENABLED (write-protected in Retro-UI).", "Read-Only AKTIVERT (skrivebeskyttet i Retro-UI).")
+        if sub in ("off", "disable", "false", "0", "av"):
+            if not is_read_only():
+                return True, L("Read-Only is already OFF.", "Read-Only er allerede AV.")
+            if stdscr is not None:
+                msg = toggle_read_only_dialog(stdscr)
+                return (not is_read_only()), msg
+            set_read_only(False)
+            return True, L("Read-Only DISABLED.", "Read-Only DEAKTIVERT.")
+        if sub == "toggle":
+            if is_read_only():
+                if stdscr is not None:
+                    msg = toggle_read_only_dialog(stdscr)
+                    return (not is_read_only()), msg
+                set_read_only(False)
+                return True, L("Read-Only DISABLED.", "Read-Only DEAKTIVERT.")
+            set_read_only(True)
+            add_log_entry("DU", L("[TSO] Read-Only mode ENABLED (local to Retro-UI)", "[TSO] Read-Only-mode AKTIVERT (lokalt i Retro-UI)"))
+            return True, L("Read-Only ENABLED (write-protected in Retro-UI).", "Read-Only AKTIVERT (skrivebeskyttet i Retro-UI).")
+        return False, L("Usage: readonly <on|off|toggle>", "Bruk: readonly <on|off|toggle>")
+
+    if cmd in ("lock", "unlock"):
+        if not args:
+            return False, L(
+                f"Usage: {cmd} <lock_entity> (for local Read-Only, use 'readonly on/off')",
+                f"Bruk: {cmd} <lock_entitet> (for lokal Read-Only, bruk 'readonly on/off')",
+            )
+        ent = resolve_entity_arg(args[0], preferred_domains={"lock"})
+        if not ent or not ent["entity_id"].startswith("lock."):
+            return False, L(f"Lock entity not found: {args[0]}", f"Fant ikke lås-entitet: {args[0]}")
+        eid = ent["entity_id"]
+        if ha_call_service("lock", cmd, {"entity_id": eid}):
+            add_log_entry("DU", f"[TSO] lock.{cmd} {eid}")
+            ha_get_single_state(eid)
+            return True, L(f"OK: {eid} → {cmd}", f"OK: {eid} → {cmd}")
+        return False, L(f"Error calling lock.{cmd} on {eid}", f"Feil ved lock.{cmd} på {eid}")
+
+    if cmd == "kiosk":
+        if args and args[0].lower() in ("on", "1", "true", "på"):
+            target_kiosk = True
+        elif args and args[0].lower() in ("off", "0", "false", "av"):
+            target_kiosk = False
+        else:
+            target_kiosk = True if state.get("page") != "wallboard" else (not bool(state.get("wall_kiosk", False)))
+        state["page"] = "wallboard"
+        state["wall_kiosk"] = target_kiosk
+        config["last_page"] = "wallboard"
+        save_config()
+        return True, L(
+            f"Wallboard Kiosk mode: {'ON' if target_kiosk else 'OFF'}",
+            f"Wallboard Kiosk-modus: {'PÅ' if target_kiosk else 'AV'}",
+        )
+
+    if cmd == "wall":
+        _, _, boards = get_active_wallboard(config.get("favorites", []))
+        if args:
+            q = " ".join(args).strip().lower()
+            found_idx = None
+            if q.isdigit():
+                n = int(q)
+                if 1 <= n <= len(boards):
+                    found_idx = n - 1
+            if found_idx is None:
+                for i, b in enumerate(boards):
+                    if b.get("name", "").strip().lower() == q:
+                        found_idx = i
+                        break
+            if found_idx is None:
+                for i, b in enumerate(boards):
+                    if q in b.get("name", "").strip().lower():
+                        found_idx = i
+                        break
+            if found_idx is None:
+                bnames = ", ".join(b.get("name", f"Board {i + 1}") for i, b in enumerate(boards))
+                return False, L(f"Wallboard '{q}' not found. Available: {bnames}", f"Fant ikke wallboard '{q}'. Tilgjengelige: {bnames}")
+            wallboards_data["active_board"] = found_idx
+            save_wallboards()
+            state["page"] = "wallboard"
+            state["wall_selected"] = 0
+            config["last_page"] = "wallboard"
+            save_config()
+            bname = boards[found_idx].get("name", f"Board {found_idx + 1}")
+            return True, L(f"Switched to Wallboard '{bname}'", f"Byttet til Wallboard '{bname}'")
+        state["page"] = "wallboard"
+        config["last_page"] = "wallboard"
+        save_config()
+        return True, L("Opened Wallboard.", "Åpnet Wallboard.")
+
+    if cmd == "ctrl":
+        if not args:
+            return False, L("Usage: ctrl <entity_id>", "Bruk: ctrl <entity_id>")
+        ent = resolve_entity_arg(args[0])
+        if not ent:
+            return False, L(f"Entity not found: {args[0]}", f"Fant ikke entitet: {args[0]}")
+        eid = ent["entity_id"]
+        if stdscr is None:
+            return True, L(f"Control popup ready for {eid}", f"Kontrollvindu klart for {eid}")
+        crt_touch_control_popup(stdscr, ent)
+        ha_get_single_state(eid)
+        return True, L(f"Closed control popup for {eid}", f"Lukket kontrollvindu for {eid}")
+
+    if cmd == "fav":
+        if not args:
+            return False, L("Usage: fav <entity_id>", "Bruk: fav <entity_id>")
+        ent = resolve_entity_arg(args[0])
+        if not ent:
+            return False, L(f"Entity not found: {args[0]}", f"Fant ikke entitet: {args[0]}")
+        eid = ent["entity_id"]
+        favs = config.setdefault("favorites", [])
+        if eid not in favs:
+            favs.append(eid)
+            save_config()
+            add_log_entry("DU", f"[TSO] fav + {eid}")
+            return True, L(f"Added {eid} to Favorites.", f"La til {eid} i Favoritter.")
+        return True, L(f"{eid} is already in Favorites.", f"{eid} er allerede i Favoritter.")
+
+    if cmd == "unfav":
+        if not args:
+            return False, L("Usage: unfav <entity_id>", "Bruk: unfav <entity_id>")
+        ent = resolve_entity_arg(args[0])
+        target_id = ent["entity_id"] if ent else args[0]
+        favs = config.setdefault("favorites", [])
+        if target_id in favs:
+            favs.remove(target_id)
+            save_config()
+            add_log_entry("DU", f"[TSO] unfav - {target_id}")
+            return True, L(f"Removed {target_id} from Favorites.", f"Fjernet {target_id} fra Favoritter.")
+        return False, L(f"{target_id} was not in Favorites.", f"{target_id} var ikke i Favoritter.")
+
+    if cmd == "history":
+        if not args:
+            return False, L("Usage: history <entity_id> [6|24|72]", "Bruk: history <entity_id> [6|24|72]")
+        ent = resolve_entity_arg(args[0])
+        if not ent:
+            return False, L(f"Entity not found: {args[0]}", f"Fant ikke entitet: {args[0]}")
+        hrs = state.get("insp_history_hours", 24)
+        if len(args) >= 2:
+            raw_h = args[1].strip().lower().rstrip("ht")
+            try:
+                hrs = max(1, min(168, int(float(raw_h))))
+            except ValueError:
+                return False, L(f"Invalid hours: {args[1]} (use e.g. 6, 24, 72)", f"Ugyldig antall timer: {args[1]} (bruk f.eks. 6, 24, 72)")
+        state["insp_entity_id"] = ent["entity_id"]
+        state["insp_domain"] = "ALLE"
+        state["insp_query"] = ""
+        state["insp_search_mode"] = "all"
+        state["insp_field_idx"] = 0
+        state["insp_attr_scroll"] = 0
+        state["insp_data_mode"] = "history"
+        state["insp_history_hours"] = hrs
+        state["page"] = "inspector"
+        hu = "t" if is_no() else "h"
+        return True, L(f"Opened {ent['entity_id']} history ({hrs}h)", f"Åpnet historikk for {ent['entity_id']} ({hrs}{hu})")
+
+    if cmd == "todo":
+        if not args:
+            state["page"] = "todo"
+            config["last_page"] = "todo"
+            save_config()
+            return True, L("Opened To-Do page.", "Åpnet To-Do-siden.")
+        sub = args[0].lower()
+        t_lists = get_todo_entities()
+
+        def _resolve_todo_list(tok):
+            ent_t = resolve_entity_arg(tok, preferred_domains={"todo"})
+            if ent_t and ent_t["entity_id"].startswith("todo."):
+                return ent_t
+            return None
+
+        if sub == "list":
+            if len(args) >= 2:
+                tent = _resolve_todo_list(args[1])
+                if not tent:
+                    return False, L(f"To-Do list not found: {args[1]}", f"Fant ikke To-Do-liste: {args[1]}")
+                for i, tl in enumerate(t_lists):
+                    if tl["entity_id"] == tent["entity_id"]:
+                        state["todo_list_idx"] = i
+                        break
+                state["todo_item_idx"] = 0
+                state["page"] = "todo"
+                config["last_page"] = "todo"
+                save_config()
+                items, _ = ha_todo_get_items(tent["entity_id"], force=False)
+                open_cnt = sum(1 for it in items if it.get("status") != "completed")
+                return True, L(
+                    f"Opened To-Do '{tent['entity_id']}' ({open_cnt} open items)",
+                    f"Åpnet To-Do '{tent['entity_id']}' ({open_cnt} åpne punkter)",
+                )
+            state["page"] = "todo"
+            config["last_page"] = "todo"
+            save_config()
+            return True, L(f"Opened To-Do ({len(t_lists)} lists).", f"Åpnet To-Do ({len(t_lists)} lister).")
+
+        if sub == "add":
+            if len(args) < 3:
+                return False, L("Usage: todo add <todo_list> <item text>", "Bruk: todo add <todo_liste> <tekst>")
+            tent = _resolve_todo_list(args[1])
+            if not tent:
+                return False, L(f"To-Do list not found: {args[1]}", f"Fant ikke To-Do-liste: {args[1]}")
+            item_txt = " ".join(args[2:]).strip()
+            ok, msg = ha_todo_add_item(tent["entity_id"], item_txt)
+            if ok:
+                add_log_entry("DU", f"[TSO] todo.add {tent['entity_id']}: {item_txt}")
+            return ok, msg
+
+        if sub in ("done", "complete", "check"):
+            if len(args) < 3:
+                return False, L("Usage: todo done <todo_list> <item>", "Bruk: todo done <todo_liste> <punkt>")
+            tent = _resolve_todo_list(args[1])
+            if not tent:
+                return False, L(f"To-Do list not found: {args[1]}", f"Fant ikke To-Do-liste: {args[1]}")
+            q_item = " ".join(args[2:]).strip()
+            items, _ = ha_todo_get_items(tent["entity_id"], force=True)
+            match = None
+            ql = q_item.lower()
+            for it in items:
+                if it.get("status") != "completed" and (it.get("summary", "").strip().lower() == ql):
+                    match = it
+                    break
+            if match is None:
+                for it in items:
+                    if it.get("status") != "completed" and (ql in it.get("summary", "").lower()):
+                        match = it
+                        break
+            ref = (match.get("uid") or match.get("summary")) if match else q_item
+            lbl = match.get("summary", q_item) if match else q_item
+            ok, msg = ha_todo_update_item(tent["entity_id"], ref, status="completed")
+            if ok:
+                add_log_entry("DU", f"[TSO] todo.done {tent['entity_id']}: {lbl}")
+                return True, L(f"Completed '{lbl}' in {tent['entity_id']}", f"Fullførte '{lbl}' i {tent['entity_id']}")
+            return False, msg
+
+        if sub in ("del", "rm", "remove"):
+            if len(args) < 3:
+                return False, L("Usage: todo del <todo_list> <item>", "Bruk: todo del <todo_liste> <punkt>")
+            tent = _resolve_todo_list(args[1])
+            if not tent:
+                return False, L(f"To-Do list not found: {args[1]}", f"Fant ikke To-Do-liste: {args[1]}")
+            q_item = " ".join(args[2:]).strip()
+            items, _ = ha_todo_get_items(tent["entity_id"], force=True)
+            match = None
+            ql = q_item.lower()
+            for it in items:
+                if it.get("summary", "").strip().lower() == ql:
+                    match = it
+                    break
+            if match is None:
+                for it in items:
+                    if ql in it.get("summary", "").lower():
+                        match = it
+                        break
+            ref = (match.get("uid") or match.get("summary")) if match else q_item
+            lbl = match.get("summary", q_item) if match else q_item
+            ok, msg = ha_todo_remove_item(tent["entity_id"], ref)
+            if ok:
+                add_log_entry("DU", f"[TSO] todo.del {tent['entity_id']}: {lbl}")
+                return True, L(f"Deleted '{lbl}' from {tent['entity_id']}", f"Slettet '{lbl}' fra {tent['entity_id']}")
+            return False, msg
+
+        if sub == "clear":
+            if len(args) < 2:
+                return False, L("Usage: todo clear <todo_list>", "Bruk: todo clear <todo_liste>")
+            tent = _resolve_todo_list(args[1])
+            if not tent:
+                return False, L(f"To-Do list not found: {args[1]}", f"Fant ikke To-Do-liste: {args[1]}")
+            ok, msg = ha_todo_clear_completed(tent["entity_id"])
+            if ok:
+                add_log_entry("DU", f"[TSO] todo.clear {tent['entity_id']}")
+            return ok, msg
+
+        # Fallback: hvis bruker skrev :todo handleliste direkte
+        tent = _resolve_todo_list(args[0])
+        if tent:
+            for i, tl in enumerate(t_lists):
+                if tl["entity_id"] == tent["entity_id"]:
+                    state["todo_list_idx"] = i
+                    break
+            state["todo_item_idx"] = 0
+            state["page"] = "todo"
+            config["last_page"] = "todo"
+            save_config()
+            return True, L(f"Opened To-Do '{tent['entity_id']}'", f"Åpnet To-Do '{tent['entity_id']}'")
+        return False, L("Usage: todo [add|done|del|clear|list] <todo_list> [item]", "Bruk: todo [add|done|del|clear|list] <todo_liste> [punkt]")
 
     if cmd == "errlog":
         ha_error_log_popup(stdscr)
@@ -10527,15 +11478,38 @@ def execute_tso_command(stdscr, cmd_line, state, _macro_depth=0):
     if cmd == "press":
         if not args:
             return False, L("Usage: press <button_id>", "Bruk: press <button_id>")
-        ent = resolve_entity_arg(args[0], preferred_domains={"button"})
-        if not ent:
+        ent = resolve_entity_arg(args[0], preferred_domains={"button", "input_button"})
+        if not ent or ent["entity_id"].split(".")[0] not in ("button", "input_button"):
             return False, L(f"Button not found: {args[0]}", f"Fant ikke knapp: {args[0]}")
         eid = ent["entity_id"]
-        if ha_call_service("button", "press", {"entity_id": eid}):
-            add_log_entry("DU", f"[TSO] button.press {eid}")
+        bdom = eid.split(".")[0]
+        if ha_call_service(bdom, "press", {"entity_id": eid}):
+            add_log_entry("DU", f"[TSO] {bdom}.press {eid}")
             ha_get_single_state(eid)
             return True, L(f"Pressed button: {eid}", f"Trykket på knapp: {eid}")
         return False, L(f"Error pressing button {eid}", f"Feil ved trykk på knapp {eid}")
+
+    if cmd == "timer":
+        if len(args) < 2:
+            return False, L(
+                "Usage: timer <timer_id> <start|on|pause|cancel|finish|change> [duration]",
+                "Bruk: timer <timer_id> <start|on|pause|cancel|finish|change> [varighet]",
+            )
+        ent = resolve_entity_arg(args[0], preferred_domains={"timer"})
+        if not ent or not ent["entity_id"].startswith("timer."):
+            return False, L(f"Timer not found: {args[0]}", f"Fant ikke timer: {args[0]}")
+        return tso_smart_set(ent, args[1:])
+
+    if cmd == "media":
+        if len(args) < 2:
+            return False, L(
+                "Usage: media <media_id> <play|pause|stop|next|prev|mute|unmute|vol|source|on|off> [val]",
+                "Bruk: media <media_id> <play|pause|stop|next|prev|mute|unmute|vol|source|on|off> [verdi]",
+            )
+        ent = resolve_entity_arg(args[0], preferred_domains={"media_player"})
+        if not ent or not ent["entity_id"].startswith("media_player."):
+            return False, L(f"Media player not found: {args[0]}", f"Fant ikke mediespiller: {args[0]}")
+        return tso_smart_set(ent, args[1:])
 
     if cmd == "dim":
         if len(args) < 2:
@@ -10616,14 +11590,36 @@ def execute_tso_command(stdscr, cmd_line, state, _macro_depth=0):
             return True, f"Satte {eid} posisjon={p}%"
         return False, f"Feil ved setting av posisjon på {eid}"
 
-    if cmd == "set":
+    if cmd == "rawset":
         if len(args) < 2:
-            return False, "Bruk: set <entity_id> <ny_state>"
+            return False, L("Usage: rawset <entity_id> <new_state>", "Bruk: rawset <entity_id> <ny_state>")
         ent = resolve_entity_arg(args[0])
         eid = ent["entity_id"] if ent else args[0]
         new_st = " ".join(args[1:])
         attrs = ent.get("attributes", {}) if ent else {}
         return ha_set_state(eid, new_st, attrs)
+
+    if cmd == "set":
+        if args and args[0].lower() == "debug":
+            if len(args) < 3:
+                return False, L("Usage: set debug <entity_id> <new_state>", "Bruk: set debug <entity_id> <ny_state>")
+            ent = resolve_entity_arg(args[1])
+            eid = ent["entity_id"] if ent else args[1]
+            new_st = " ".join(args[2:])
+            attrs = ent.get("attributes", {}) if ent else {}
+            return ha_set_state(eid, new_st, attrs)
+        if len(args) < 2:
+            return False, L(
+                "Usage: set <entity_id> <action/value> [extra]  (or: set debug <entity_id> <state>)",
+                "Bruk: set <entity_id> <handling/verdi> [ekstra]  (eller: set debug <entity_id> <state>)",
+            )
+        ent = resolve_entity_arg(args[0])
+        if not ent:
+            return False, L(
+                f"Entity not found: {args[0]} (tip: use 'set debug <id> <state>' for raw override)",
+                f"Fant ikke entitet: {args[0]} (tips: bruk 'set debug <id> <state>' for rå overstyring)",
+            )
+        return tso_smart_set(ent, args[1:])
 
     if cmd == "call":
         if not args or "." not in args[0]:
@@ -10673,7 +11669,12 @@ def tso_command_prompt(stdscr, state):
         feedback = msg or "OK."
         state["tso_last_msg"] = feedback
         state["insp_feedback"] = feedback
-        if state["quit"] or cmd_str.split()[0].lower() in ("go", "insp", "find", "state", "refs", "page"):
+        parts_cmd = cmd_str.split()
+        cmd0 = parts_cmd[0].lower() if parts_cmd else ""
+        close_nav = cmd0 in ("go", "insp", "find", "state", "refs", "page", "wall", "kiosk", "history")
+        if cmd0 == "todo" and (len(parts_cmd) == 1 or parts_cmd[1].lower() == "list"):
+            close_nav = True
+        if state["quit"] or (ok and close_nav):
             return True
         buffer, cursor, sel_idx = "", 0, -1
         return False
@@ -13003,6 +14004,7 @@ def main(stdscr, force_setup=False, start_page_override=None, cli_profile=None, 
 
     def render_main_screen(apply_cfg_theme=True):
         global _FORCE_FULL_REPAINT
+        favorites_list[:] = list(config.get("favorites", []))
         c_ents, c_ent, m_det, lay, v_doms = [], None, 0, {}, list(DOMAINS)
         i_ents, i_flds, m_attr = [], [], 0
         s_data, s_extra = {}, {}

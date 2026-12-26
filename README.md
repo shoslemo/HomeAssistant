@@ -32,7 +32,7 @@ A single-file, retro-inspired terminal interface (TUI) for **Home Assistant** co
 - **TSO Macros & Aliases (`:macro` / `~/.ha_dos_macros.json`)**: Save multi-step TSO command sequences (e.g. `:macro add movie dim light.living 15%; off light.kitchen`), run them directly as `:movie`, or pin them to Wallboard Macro tiles.
 
 ### IBM TSO Command Line, Debug Tools & Safety
-- **IBM TSO Command Processor (`:`)**: Fast keyboard control (`on`, `off`, `toggle`, `scene`, `activate`, `run`, `trigger`, `press`, `dim`, `temp`, `vol`, `pos`, `go`, `find`, `state`, `refs`, `audit`, `diff`, `activity`, `traces`, `registry`, `macro`, `cal`, `alerts`, `set`, `call`, `watch`, `theme`, `profile`, `page`, `lang`, `tmpl`, `reload`, `lock`, `unlock`, `export`) with **inline ghost-text autocomplete** (`Enter` / `→` / `Tab`), **live-filtered suggestion list**, custom macros (`:<name>`), and command history.
+- **IBM TSO Command Processor (`:`)**: Full keyboard control over Home Assistant with **smart domain-aware `set`** (`set timer.x on 10m`, `set media_player.tv pause`, `set light.living on 50% 2700k`, `set climate.bath 22.5`, etc.), raw debug state override (`set debug` / `rawset`), strict domain shortcuts (`timer`, `media`, `lock`, `unlock`, `scene`, `activate`, `run`, `trigger`, `press`, `dim`, `temp`, `vol`, `pos`), full UI & debug commands (`todo`, `wall`, `kiosk`, `ctrl`, `history`, `fav`, `unfav`, `check`, `readonly`/`ro`, `go`, `find`, `state`, `refs`, `audit`, `diff`, `activity`, `traces`, `registry`, `macro`, `cal`, `alerts`, `call`, `watch`, `theme`, `profile`, `page`, `lang`, `tmpl`, `reload`, `export`), **dynamic entity-aware autocomplete on arguments 1, 2 & 3** (live `source_list`, `hvac_modes`, `preset_modes`, `options`, timer presets), **inline ghost-text** (`Enter` / `→` / `Tab`), custom macros (`:<name>`), and command history.
 - **Local Read-Only Mode with Optional PIN (`Shift+L`)**: Blocks all write calls locally inside `Retro-UI-py` without modifying Home Assistant. Supports salted SHA-256 PIN lock, *Always start in Read-Only* (`--readonly`), and *Auto-lock* after inactivity.
 - **Built-in HA Debug Tools**:
   - **Live WebSocket Event Monitor (`o`)** (`ALL (*)`, `state_changed`, `call_service`, `automation_triggered`, `zha_event`, etc.) with pause and JSON viewer
@@ -234,15 +234,30 @@ traces automation.evening # View step-by-step Automation Traces
 registry                  # Audit disabled, hidden, and no-area Entity Registry entries
 cal  |  alerts            # Open upcoming Calendar events & HA Persistent Notifications
 macro add movie dim light.living 15%; off light.kitchen  # Create custom macro (run via :movie)
+set timer.kitchen on 10m  # Smart set: start timer for 10 min (supports 1h30m, 90s, +5m)
+timer kitchen pause       # Strict timer.* shortcut (on/start/pause/cancel/finish/change)
+set media_player.tv pause # Smart set: control media player (play/pause/next/vol/source/mute)
+media tv source "Apple TV"# Strict media_player.* shortcut (autocompletes live source_list)
+set light.living on 50% 2700k # Smart set: combo on + brightness + Kelvin/RGB/color name
+set climate.bath 22.5     # Smart set: temperature, hvac_mode, preset <name>, fan <mode>
+set input_select.mode Night   # Smart set: autocompletes entity's live options
+set debug sensor.x 1234   # Raw REST debug state override (alias: rawset <id> <state>)
+lock front_door           # Lock physical lock.* door lock (unlock front_door to unlock)
+readonly on  |  ro off    # Enable/disable local Retro-UI Read-Only mode (PIN protected)
+todo add shopping Milk    # Add/done/del/clear/list HA To-Do items (bare 'todo' opens page)
+wall Energy  |  kiosk     # Switch to named Wallboard / toggle Kiosk fullscreen mode
+ctrl light.living         # Open CRT Touch Control Popup directly for any entity
+history sensor.power 72   # Open entity directly on Inspector History/Chart tab (6/24/72h)
+fav <id>  |  unfav <id>   # Add or remove entity from Favorites
+check                     # Run Home Assistant configuration validation (check_config)
 dim light.living 50%      # Set brightness (filters lights + suggests % presets)
 scene movie 2             # Activate scene (filters scene.*, optional transition sec; alias: activate)
 run morning_routine       # Run a script (filters script.*)
 trigger evening_lights    # Trigger an automation (filters automation.*)
-press restart_router      # Press a button entity (filters button.*)
+press restart_router      # Press a button / input_button entity
 temp climate.living 22.5  # Set target temperature
 vol media_player.tv 35%   # Set volume
 on / off / toggle <id>    # Turn on/off or toggle (works on timers, covers, media, lights, etc.)
-set <id> <state>          # Debug REST state override
 call light.turn_on {"entity_id":"light.living","brightness":180}
 watch sensor.outdoor_temp # Pin entity to live Watch Bar
 lang en  |  lang no       # Switch UI language live (English / Norwegian)
@@ -263,7 +278,7 @@ Har du ideer til nye funksjoner, funnet en feil, eller vil legge til et nytt ret
 
 Dette prosjektet er lisensiert under [GNU General Public License v3.0](LICENSE) – du står fritt til å bruke, endre og dele det videre, men alle distribuerte endringer og videreutviklinger må også være åpen kildekode under samme lisens.
 
-Programvaren leveres «som den er» (as is), uten garantier av noe slag. Bruk skjer på eget ansvar. Verktøyet gir tilgang til kraftige funksjoner (som `set` / REST state override og direkte tjenestekall) – ta gjerne backup av Home Assistant før du eksperimenterer.
+Programvaren leveres «som den er» (as is), uten garantier av noe slag. Bruk skjer på eget ansvar. Verktøyet gir tilgang til kraftige funksjoner (som `set debug` / `rawset` REST state override og direkte tjenestekall) – ta gjerne backup av Home Assistant før du eksperimenterer.
 ---
 
 ## Roadmap / Planned Features
@@ -281,7 +296,6 @@ Currently, **XREF (`Shift+R`)** and **Watchman (`Shift+U`)** are intentionally *
 
 ## Screenshots
 
-<<<<<<< HEAD
 <img width="708" height="560" alt="Skjermbilde 2026-12-25 kl  12 46 39" src="https://github.com/user-attachments/assets/bd3671aa-5fb7-4dc7-b8f7-5c4fe44b54dc" />
 <img width="349" height="230" alt="Skjermbilde 2026-12-25 kl  12 46 26" src="https://github.com/user-attachments/assets/ce288a62-2a41-4b98-a9dd-9c0ff7e521df" />
 <img width="243" height="292" alt="Skjermbilde 2026-12-25 kl  12 46 08" src="https://github.com/user-attachments/assets/fcec9156-f3f8-44e9-8283-47939eedfd61" />
@@ -292,7 +306,3 @@ Currently, **XREF (`Shift+R`)** and **Watchman (`Shift+U`)** are intentionally *
 <img width="1691" height="1047" alt="Skjermbilde 2026-12-25 kl  12 42 51" src="https://github.com/user-attachments/assets/2cf87ce4-9eee-483e-85f2-21c375f60b3f" />
 <img width="1693" height="1052" alt="Skjermbilde 2026-12-25 kl  12 42 31" src="https://github.com/user-attachments/assets/4063fe29-cd62-496f-996a-9ed6d291772c" />
 <img width="1701" height="1064" alt="Skjermbilde 2026-12-25 kl  12 42 13" src="https://github.com/user-attachments/assets/45c7527d-eeb1-46ce-93b4-9f5aa574940b" />
-
-
-=======
->>>>>>> d3f0e10 (Add automated GitHub Actions builds and standalone installers (v3.0.0))
