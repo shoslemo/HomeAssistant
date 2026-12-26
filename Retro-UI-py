@@ -36,7 +36,7 @@ except ImportError:
 # HOME ASSISTANT PYTHON. 80'S RETRO & IBM 3270 MAINFRAME INTERFACE
 # // SONDRE HOSLEMO \\
 
-APP_VERSION = "3.3.0"
+APP_VERSION = "3.3.1"
 GITHUB_REPO = "shoslemo/HomeAssistant"
 GITHUB_RELEASES_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 GITHUB_RELEASES_URL = f"https://github.com/{GITHUB_REPO}/releases/latest"
@@ -9755,13 +9755,25 @@ def configure_ha_config_path_dialog(stdscr):
     )
     if val is None:
         return ""
-    clean = os.path.expanduser(val.strip()) if val.strip() else ""
+    raw_v = val.strip()
+    clean = os.path.expanduser(raw_v) if raw_v else ""
+    if clean and not os.path.isabs(clean):
+        # Prøv relativt mot mappen der scriptet ligger, deretter arbeidskatalog
+        cand1 = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), clean))
+        cand2 = os.path.abspath(clean)
+        if os.path.exists(cand1):
+            clean = cand1
+        elif os.path.exists(cand2):
+            clean = cand2
+    # Hvis brukeren la inn en .yaml-fil (f.eks. .../config/configuration.yaml), bruk mappen den ligger i!
+    if clean and (os.path.isfile(clean) or clean.lower().endswith((".yaml", ".yml"))):
+        clean = os.path.dirname(clean)
     config["ha_config_path"] = clean
     save_config()
     if not clean:
         return L("Cleared HA /config YAML path.", "Fjernet HA /config YAML-sti.")
     if os.path.isdir(clean):
-        return L(f"YAML path set: {clean}", f"YAML-sti satt: {clean}")
+        return L(f"YAML folder set: {clean}", f"YAML-mappe satt: {clean}")
     return L(f"Saved path (warning: folder not found now): {clean}", f"Lagret sti (obs: mappen ble ikke funnet nå): {clean}")
 
 
@@ -9944,6 +9956,9 @@ AUDIT_KNOWN_DOMAINS = (
 )
 
 
+AUDIT_SERVICE_KEYS = {"service", "action", "service_template", "perform_action"}
+
+
 def _extract_entity_ids_from_obj(obj, pat, out_set):
     if obj is None:
         return
@@ -9956,6 +9971,9 @@ def _extract_entity_ids_from_obj(obj, pat, out_set):
     elif isinstance(obj, dict):
         for k, v in obj.items():
             if isinstance(k, str):
+                # Hopp over HA service/action-kall (f.eks. "action": "remote.send_command", "service": "tts.cloud_say")
+                if k.lower() in AUDIT_SERVICE_KEYS and isinstance(v, str):
+                    continue
                 for m in pat.findall(k):
                     out_set.add(m.lower())
             _extract_entity_ids_from_obj(v, pat, out_set)
@@ -10129,6 +10147,12 @@ def scan_dead_references(progress_cb=None):
                     rel = os.path.relpath(fp, yaml_path)
                     with open(fp, "r", encoding="utf-8", errors="ignore") as f:
                         for lineno, line in enumerate(f, start=1):
+                            # Hopp over kommentarer og rene service:/action:-linjer (f.eks. service: remote.send_command)
+                            s_ln = line.lstrip()
+                            if s_ln.startswith("#"):
+                                continue
+                            if re.match(r"^(?:-\s+)?(?:service|action|service_template|perform_action)\s*:\s*[a-z0-9_]+\.[a-z0-9_]+", s_ln, re.IGNORECASE):
+                                continue
                             for m in eid_pat.findall(line):
                                 _add_ref(m.lower(), "yaml", f"{rel}:{lineno}")
                 except OSError:
@@ -10136,29 +10160,55 @@ def scan_dead_references(progress_cb=None):
     else:
         notes.append(L("Local /config YAML path not set (Setup → YAML path).", "Lokal /config YAML-sti ikke satt (Oppsett → YAML-sti)."))
 
-    # Filtrer bort service-kall-lignende falske treff (f.eks. light.turn_on, automation.reload)
+    # 5) Hent HA Entity Registry for å skille [DEAKTIVERT] fra ekte [MANGLER], og vite hvilke som kan styres
+    _prog(L("Checking HA Entity Registry...", "Sjekker HA Entity Registry..."))
+    reg_entries, _ = ha_fetch_entity_registry()
+    reg_map = {}
+    for re_item in (reg_entries or []):
+        if isinstance(re_item, dict) and re_item.get("entity_id"):
+            reg_map[str(re_item["entity_id"]).strip().lower()] = re_item
+
+    # Filtrer bort service-kall-lignende falske treff (f.eks. remote.send_command, tts.cloud_say, input_datetime.set_datetime)
     service_suffixes = {
-        "turn_on", "turn_off", "toggle", "reload", "trigger", "press", "start", "pause",
-        "cancel", "finish", "restart", "stop", "open_cover", "close_cover", "stop_cover",
-        "set_temperature", "set_hvac_mode", "set_value", "select_option", "volume_set",
-        "volume_mute", "media_play", "media_pause", "media_stop", "media_next_track",
-        "media_previous_track", "select_source", "add_item", "update_item", "remove_item",
-        "remove_completed_items", "get_items", "set_percentage", "set_cover_position",
-        "lock", "unlock", "reload_core_config", "dismiss", "create",
+        "turn_on", "turn_off", "toggle", "reload", "reload_all", "trigger", "press", "start", "pause",
+        "cancel", "finish", "restart", "stop", "change", "open_cover", "close_cover", "stop_cover",
+        "open_cover_tilt", "close_cover_tilt", "set_cover_tilt_position", "set_cover_position",
+        "set_temperature", "set_hvac_mode", "set_preset_mode", "set_fan_mode", "set_swing_mode",
+        "set_humidity", "set_aux_heat", "set_value", "set_datetime", "select_option", "select_next",
+        "select_previous", "select_first", "select_last", "volume_set", "volume_up", "volume_down",
+        "volume_mute", "media_play", "media_pause", "media_play_pause", "media_stop",
+        "media_next_track", "media_previous_track", "select_source", "play_media", "shuffle_set",
+        "repeat_set", "join", "unjoin", "clear_playlist", "add_item", "update_item", "remove_item",
+        "remove_completed_items", "get_items", "set_percentage", "lock", "unlock", "open",
+        "reload_core_config", "check_config", "dismiss", "create", "send_command", "learn_command",
+        "delete_command", "cloud_say", "google_translate_say", "say", "speak", "clear_cache",
+        "increment", "decrement", "reset", "set", "snapshot", "record", "return_to_base", "locate",
+        "clean_spot", "enable_motion_detection", "disable_motion_detection",
     }
 
     issues = []
     missing_cnt = 0
+    disabled_cnt = 0
     unav_cnt = 0
     for ref_eid, refs in sorted(ref_map.items()):
-        if ref_eid.split(".", 1)[-1] in service_suffixes:
+        dom_p, obj_p = ref_eid.split(".", 1) if "." in ref_eid else ("", ref_eid)
+        if obj_p in service_suffixes:
             continue
-        if ref_eid.startswith("notify."):
+        if dom_p == "notify" or (dom_p == "tts" and (obj_p.endswith("_say") or obj_p == "speak")):
             continue
         live_ent = ent_map.get(ref_eid)
+        reg_ent = reg_map.get(ref_eid)
+        in_reg = reg_ent is not None
+        dis_by = reg_ent.get("disabled_by") if in_reg else None
+        hid_by = reg_ent.get("hidden_by") if in_reg else None
+
         if live_ent is None:
-            status = "missing"
-            missing_cnt += 1
+            if in_reg and dis_by:
+                status = "disabled"
+                disabled_cnt += 1
+            else:
+                status = "missing"
+                missing_cnt += 1
         elif str(live_ent.get("state", "")).lower() in ("unavailable", "unknown"):
             status = str(live_ent.get("state", "unavailable")).lower()
             unav_cnt += 1
@@ -10169,12 +10219,17 @@ def scan_dead_references(progress_cb=None):
             "status": status,
             "refs": refs,
             "ref_count": len(refs),
+            "in_registry": in_reg,
+            "disabled_by": dis_by,
+            "hidden_by": hid_by,
         })
 
-    issues.sort(key=lambda it: (0 if it["status"] == "missing" else 1, -it["ref_count"], it["entity_id"]))
+    _st_order = {"missing": 0, "disabled": 1, "unavailable": 2, "unknown": 3}
+    issues.sort(key=lambda it: (_st_order.get(it["status"], 9), -it["ref_count"], it["entity_id"]))
     return {
         "issues": issues,
         "missing_count": missing_cnt,
+        "disabled_count": disabled_cnt,
         "unavailable_count": unav_cnt,
         "total_referenced": len(ref_map),
         "dash_scanned": dash_scanned,
@@ -10192,7 +10247,7 @@ def export_audit_report_txt(report):
         out_path = os.path.join(EXPORT_DIR, f"ha_dead_refs_audit_{ts}.txt")
         with open(out_path, "w", encoding="utf-8") as f:
             f.write(f"HOME ASSISTANT DEAD-REFERENCES AUDIT (WATCHMAN)\n")
-            f.write(f"Scanned: {report['scanned_at']} | Missing: {report['missing_count']} | Unavailable/Unknown: {report['unavailable_count']}\n")
+            f.write(f"Scanned: {report['scanned_at']} | Missing: {report['missing_count']} | Disabled: {report.get('disabled_count', 0)} | Unavailable/Unknown: {report['unavailable_count']}\n")
             f.write("=" * 72 + "\n")
             for it in report["issues"]:
                 f.write(f"\n[{it['status'].upper()}] {it['entity_id']}  ({it['ref_count']} refs)\n")
@@ -10204,8 +10259,77 @@ def export_audit_report_txt(report):
         return False, f"{L('Export failed', 'Eksport feilet')}: {e}"
 
 
+def execute_watchman_registry_batch(target_items, action):
+    """Utfører disable/enable/hide/unhide/remove i HA Entity Registry på en liste Watchman-elementer.
+    Returnerer (ok_count, skipped_count, fail_count, summary_msg)."""
+    if is_read_only():
+        return 0, 0, len(target_items), L("LOCKED (Read-Only) – unlock in Setup (Shift+L).", "LÅST (Read-Only) – lås opp i Oppsett (Shift+L).")
+    ok_cnt, skip_cnt, fail_cnt = 0, 0, 0
+    last_err = ""
+    for it in target_items:
+        eid = it["entity_id"]
+        if not it.get("in_registry"):
+            skip_cnt += 1
+            continue
+        if action == "disable":
+            ok, msg = ha_update_entity_registry(eid, {"disabled_by": "user"})
+            if ok:
+                it["disabled_by"] = "user"
+                it["status"] = "disabled"
+        elif action == "enable":
+            ok, msg = ha_update_entity_registry(eid, {"disabled_by": None})
+            if ok:
+                it["disabled_by"] = None
+                it["status"] = "unavailable"
+        elif action == "hide":
+            ok, msg = ha_update_entity_registry(eid, {"hidden_by": "user"})
+            if ok:
+                it["hidden_by"] = "user"
+        elif action == "unhide":
+            ok, msg = ha_update_entity_registry(eid, {"hidden_by": None})
+            if ok:
+                it["hidden_by"] = None
+        elif action == "remove":
+            ok, msg = ha_remove_entity_registry(eid)
+            if ok:
+                it["in_registry"] = False
+                it["disabled_by"] = None
+                it["status"] = "missing"
+        else:
+            return 0, 0, 0, ""
+        if ok:
+            ok_cnt += 1
+        else:
+            fail_cnt += 1
+            last_err = msg
+    if ok_cnt > 0:
+        ha_get_states()
+    act_lbl = {
+        "disable": L("Disabled", "Deaktiverte"),
+        "enable": L("Enabled", "Aktiverte"),
+        "hide": L("Hid", "Skjulte"),
+        "unhide": L("Unhid", "Viste"),
+        "remove": L("Removed from Registry", "Fjernet fra Registry"),
+    }.get(action, action)
+    parts = [f"{act_lbl}: {ok_cnt}"]
+    if skip_cnt:
+        parts.append(L(f"{skip_cnt} skipped (not in registry)", f"{skip_cnt} hoppet over (ikke i registry)"))
+    if fail_cnt:
+        parts.append(L(f"{fail_cnt} failed ({last_err[:28]})", f"{fail_cnt} feilet ({last_err[:28]})"))
+    return ok_cnt, skip_cnt, fail_cnt, " │ ".join(parts)
+
+
+def _recount_audit_report(report):
+    m = sum(1 for it in report["issues"] if it["status"] == "missing")
+    d = sum(1 for it in report["issues"] if it["status"] == "disabled")
+    u = sum(1 for it in report["issues"] if it["status"] not in ("missing", "disabled"))
+    report["missing_count"] = m
+    report["disabled_count"] = d
+    report["unavailable_count"] = u
+
+
 def dead_refs_audit_popup(stdscr):
-    """IBM 3270 Watchman-revisjon: lister alle manglende og utilgjengelige refererte entiteter på tvers av HA."""
+    """IBM 3270 Watchman-revisjon: lister manglende, deaktiverte og utilgjengelige refererte entiteter med markering & massehandling."""
     def _run():
         def _cb(msg):
             h, w = stdscr.getmaxyx()
@@ -10217,8 +10341,9 @@ def dead_refs_audit_popup(stdscr):
         return scan_dead_references(progress_cb=_cb)
 
     report = _run()
-    fmode = "all"  # all | missing | unavailable
+    fmode = "all"  # all | missing | disabled | unavailable
     selected = 0
+    marked = set()  # set of entity_id
     feedback = ""
     stdscr.timeout(-1)
 
@@ -10228,10 +10353,17 @@ def dead_refs_audit_popup(stdscr):
             stdscr.erase()
             apply_theme(stdscr, config["theme"])
 
-            flbl = {"all": L("ALL", "ALLE"), "missing": L("MISSING", "MANGLER"), "unavailable": L("UNAVAIL", "UTILGJ")}[fmode]
+            flbl = {
+                "all": L("ALL", "ALLE"),
+                "missing": L("MISSING", "MANGLER"),
+                "disabled": L("DISABLED", "DEAKTIVERT"),
+                "unavailable": L("UNAVAIL", "UTILGJ"),
+            }[fmode]
+            mk_txt = f" │ {L('MARKED', 'MERKET')}: {len(marked)}" if marked else ""
             banner = (
                 f" PANEL: HA-AUDIT-3270 │ WATCHMAN │ {L('MISSING', 'MANGLER')}: {report['missing_count']} "
-                f"│ {L('UNAVAIL', 'UTILGJ')}: {report['unavailable_count']} │ {L('FILTER', 'FILTER')}: {flbl} "
+                f"│ {L('DIS', 'DEAKT')}: {report.get('disabled_count', 0)} "
+                f"│ {L('UNAV', 'UTILGJ')}: {report['unavailable_count']}{mk_txt} │ {L('FILTER', 'FILTER')}: {flbl} "
             )
             safe_addstr(stdscr, 0, 0, banner.ljust(max(1, w - 1)), curses.color_pair(8) | curses.A_BOLD)
 
@@ -10239,7 +10371,8 @@ def dead_refs_audit_popup(stdscr):
                 it for it in report["issues"]
                 if fmode == "all"
                 or (fmode == "missing" and it["status"] == "missing")
-                or (fmode == "unavailable" and it["status"] != "missing")
+                or (fmode == "disabled" and it["status"] == "disabled")
+                or (fmode == "unavailable" and it["status"] not in ("missing", "disabled"))
             ]
 
             box_top, box_bottom = 1, h - 3
@@ -10247,49 +10380,64 @@ def dead_refs_audit_popup(stdscr):
             list_bottom = box_bottom - note_h
             draw_box(
                 stdscr, box_top, 0, box_bottom, w - 1,
-                L(f"Broken / Dead References ({len(filtered)} entities)", f"Døde / Utilgjengelige referanser ({len(filtered)} entiteter)"),
+                L(f"Dead / Disabled / Unavailable References ({len(filtered)} entities)", f"Døde / Deaktiverte / Utilgjengelige referanser ({len(filtered)} entiteter)"),
                 3, bold=True,
             )
 
             vis_rows = max(1, list_bottom - box_top - 2)
-            hdr = f" {'STATUS':<11} {'REFS':>4}  {'ENTITY_ID':<32}  {L('USED IN', 'BRUKT I')}"
-            safe_addstr(stdscr, box_top + 1, 1, hdr[: max(1, w - 3)], curses.color_pair(3) | curses.A_BOLD)
+            iw = max(16, w - 3)
+            ew = max(16, min(32, iw // 2 - 10))
+            hdr = f" SEL {'STATUS':<12} {'REFS':>4}  {'ENTITY_ID':<{ew}}  {L('USED IN', 'BRUKT I')}"
+            safe_addstr(stdscr, box_top + 1, 1, hdr[:iw], curses.color_pair(3) | curses.A_BOLD)
 
             if not filtered:
-                safe_addstr(stdscr, box_top + 3, 3, L("✓ No dead or broken entity references found!", "✓ Ingen døde eller brutte entitetsreferanser funnet!"), curses.color_pair(5) | curses.A_BOLD)
+                safe_addstr(stdscr, box_top + 3, 3, L("✓ No matching dead or broken entity references found!", "✓ Ingen matchende døde eller brutte entitetsreferanser funnet!"), curses.color_pair(5) | curses.A_BOLD)
                 selected = 0
             else:
                 selected = max(0, min(selected, len(filtered) - 1))
                 start = max(0, selected - vis_rows + 1) if selected >= vis_rows else 0
-                iw = max(16, w - 3)
                 for i, item in enumerate(filtered[start:start + vis_rows]):
                     row = box_top + 2 + i
                     if row >= list_bottom:
                         break
                     idx = start + i
-                    st_tag = L("MISSING", "MANGLER") if item["status"] == "missing" else item["status"].upper()
+                    eid = item["entity_id"]
+                    mk = "[✓]" if eid in marked else "[ ]"
+                    if item["status"] == "missing":
+                        st_tag = L("MISSING", "MANGLER")
+                    elif item["status"] == "disabled":
+                        st_tag = L("DISABLED", "DEAKTIVERT")
+                    else:
+                        st_tag = item["status"].upper()
                     srcs = ", ".join(r["source"] for r in item["refs"][:3])
                     if len(item["refs"]) > 3:
                         srcs += f" (+{len(item['refs']) - 3})"
-                    ew = max(16, min(32, iw // 2 - 8))
-                    line = f" [{st_tag:<9}] {item['ref_count']:>3}x  {item['entity_id'][:ew]:<{ew}}  {srcs}"[:iw].ljust(iw)
+                    line = f" {mk} [{st_tag:<10}] {item['ref_count']:>3}x  {eid[:ew]:<{ew}}  {srcs}"[:iw].ljust(iw)
                     if idx == selected:
                         attr = curses.color_pair(2) | curses.A_BOLD
+                    elif eid in marked:
+                        attr = curses.color_pair(5) | curses.A_BOLD
                     elif item["status"] == "missing":
                         attr = curses.color_pair(6) | curses.A_BOLD
+                    elif item["status"] == "disabled":
+                        attr = curses.color_pair(1) | curses.A_DIM
                     else:
                         attr = curses.color_pair(3)
                     safe_addstr(stdscr, row, 1, line, attr)
 
             if note_h and box_bottom - 1 > box_top + 1:
                 nt = feedback or (" ℹ " + " │ ".join(report["notes"]))
-                safe_addstr(stdscr, box_bottom - 1, 1, nt[: max(1, w - 3)], curses.color_pair(5 if feedback else 1))
+                safe_addstr(stdscr, box_bottom - 1, 1, nt[:iw], curses.color_pair(5 if feedback else 1))
 
             draw_hotkey_bar(stdscr, h - 1, [
-                ("Enter", L("Inspect / XREF", "Åpne / XREF")),
+                ("Space/b", L("Mark", "Merk")),
+                ("a", L("Mark All", "Merk alle")),
+                ("d", L("Dis/Enab", "Deakt/Akt")),
+                ("B", L("Batch", "Massehandl")),
+                ("Enter", L("Inspect/XREF", "Åpne/XREF")),
                 ("f", f"Filter:{flbl}"),
-                ("r", L("Re-scan", "Skann på nytt")),
-                ("x", L("Export", "Eksporter")),
+                ("r", L("Re-scan", "Skann")),
+                ("x", L("Export", "Eksp")),
                 ("ESC/q", L("Back", "Tilbake")),
             ])
             stdscr.refresh()
@@ -10305,17 +10453,80 @@ def dead_refs_audit_popup(stdscr):
                 selected = max(0, selected - vis_rows)
             elif key == curses.KEY_NPAGE and filtered:
                 selected = min(len(filtered) - 1, selected + vis_rows)
+            elif key in (ord(" "), ord("b")) and filtered:
+                eid = filtered[selected]["entity_id"]
+                if eid in marked:
+                    marked.remove(eid)
+                else:
+                    marked.add(eid)
+                if selected < len(filtered) - 1:
+                    selected += 1
+            elif key == ord("a") and filtered:
+                vis_eids = {it["entity_id"] for it in filtered}
+                if vis_eids.issubset(marked):
+                    marked -= vis_eids
+                    feedback = L("Unmarked all visible entities.", "Avmerket alle synlige entiteter.")
+                else:
+                    marked |= vis_eids
+                    feedback = L(f"Marked {len(vis_eids)} visible entities.", f"Merket {len(vis_eids)} synlige entiteter.")
+            elif key == ord("d") and filtered:
+                it = filtered[selected]
+                if not it.get("in_registry"):
+                    feedback = L(
+                        f"{it['entity_id']} is not in HA Entity Registry (ghost ref – press Enter for XREF).",
+                        f"{it['entity_id']} finnes ikke i HA Entity Registry (spøkelsesref – trykk Enter for XREF).",
+                    )
+                else:
+                    act_single = "enable" if it.get("disabled_by") or it["status"] == "disabled" else "disable"
+                    _, _, _, feedback = execute_watchman_registry_batch([it], act_single)
+                    _recount_audit_report(report)
+            elif key == ord("B") and filtered:
+                targets = [it for it in report["issues"] if it["entity_id"] in marked] if marked else [filtered[selected]]
+                reg_cnt = sum(1 for it in targets if it.get("in_registry"))
+                b_opts = [
+                    ("disable", L(f"Disable in HA Entity Registry ({reg_cnt}/{len(targets)} in registry)", f"Deaktiver i HA Entity Registry ({reg_cnt}/{len(targets)} i registry)")),
+                    ("enable", L(f"Enable in HA Entity Registry ({reg_cnt}/{len(targets)} in registry)", f"Aktiver i HA Entity Registry ({reg_cnt}/{len(targets)} i registry)")),
+                    ("hide", L(f"Hide in HA UI ({reg_cnt}/{len(targets)} in registry)", f"Skjul i HA UI ({reg_cnt}/{len(targets)} i registry)")),
+                    ("unhide", L(f"Unhide in HA UI ({reg_cnt}/{len(targets)} in registry)", f"Vis i HA UI ({reg_cnt}/{len(targets)} i registry)")),
+                    ("remove", L(f"REMOVE from HA Entity Registry ({reg_cnt}/{len(targets)} – permanent)", f"FJERN fra HA Entity Registry ({reg_cnt}/{len(targets)} – permanent)")),
+                    ("clear_marks", L("Clear all marks", "Avmerk alle")),
+                ]
+                ch_b = list_popup(
+                    stdscr,
+                    L(f"Watchman Batch Actions ({len(targets)} selected)", f"Watchman Massehandling ({len(targets)} valgt)"),
+                    [lbl for _, lbl in b_opts],
+                )
+                act_b = dict((lbl, aid) for aid, lbl in b_opts).get(ch_b)
+                if act_b == "clear_marks":
+                    marked.clear()
+                    feedback = L("Cleared all marks.", "Fjernet alle markeringer.")
+                elif act_b == "remove":
+                    yes_rm = L(f"YES – permanently remove {reg_cnt} entities from Entity Registry", f"JA – fjern {reg_cnt} entiteter permanent fra Entity Registry")
+                    conf = list_popup(
+                        stdscr,
+                        L("Confirm Permanent Registry Removal", "Bekreft permanent fjerning fra Registry"),
+                        [L("Cancel", "Avbryt"), yes_rm],
+                    )
+                    if conf == yes_rm:
+                        _, _, _, feedback = execute_watchman_registry_batch(targets, "remove")
+                        _recount_audit_report(report)
+                        marked.clear()
+                elif act_b in ("disable", "enable", "hide", "unhide"):
+                    _, _, _, feedback = execute_watchman_registry_batch(targets, act_b)
+                    _recount_audit_report(report)
+                    marked.clear()
             elif key == ord("f"):
-                fmode = cycle_option(fmode, ("all", "missing", "unavailable"))
+                fmode = cycle_option(fmode, ("all", "missing", "disabled", "unavailable"))
                 selected = 0
             elif key in (ord("r"), curses.KEY_F5):
                 report = _run()
+                marked.clear()
                 feedback = L("Re-scanned.", "Skannet på nytt.")
             elif key == ord("x"):
                 _, feedback = export_audit_report_txt(report)
             elif is_enter_key(key) and filtered:
                 it = filtered[selected]
-                if it["status"] != "missing":
+                if it["status"] not in ("missing", "disabled"):
                     return it["entity_id"]
                 jump = entity_xref_popup(stdscr, entity_id=it["entity_id"])
                 if jump:
@@ -10907,6 +11118,38 @@ def ha_update_entity_registry(entity_id, updates):
             return False, str((resp.get("error") or {}).get("message", "update failed"))
         add_log_entry("DU", f"[REGISTRY] {entity_id} {updates}")
         return True, L(f"Updated {entity_id} in Entity Registry.", f"Oppdaterte {entity_id} i Entity Registry.")
+    except Exception as e:
+        return False, str(e)
+    finally:
+        try:
+            if ws:
+                ws.close()
+        except Exception:
+            pass
+
+
+def ha_remove_entity_registry(entity_id):
+    """Fjerner en entitet fra HA Entity Registry via WebSocket config/entity_registry/remove. Respekterer Read-Only."""
+    if not guard_write_action(f"entity_registry/remove {entity_id}"):
+        return False, L("LOCKED (Read-Only) – unlock in Setup (Shift+L).", "LÅST (Read-Only) – lås opp i Oppsett (Shift+L).")
+    ws_url = get_ws_url()
+    if not ws_url or not TOKEN:
+        return False, L("Not connected to Home Assistant.", "Ikke koblet til Home Assistant.")
+    ws = None
+    try:
+        ws = websocket.create_connection(ws_url, timeout=6)
+        ws.settimeout(5)
+        hello = json.loads(ws.recv())
+        if hello.get("type") == "auth_required":
+            ws.send(json.dumps({"type": "auth", "access_token": TOKEN}))
+            hello = json.loads(ws.recv())
+        if hello.get("type") != "auth_ok":
+            return False, L("WebSocket authentication failed.", "WebSocket-autentisering feilet.")
+        resp = _ws_send_and_recv(ws, 412, {"type": "config/entity_registry/remove", "entity_id": entity_id})
+        if not resp.get("success"):
+            return False, str((resp.get("error") or {}).get("message", "remove failed"))
+        add_log_entry("DU", f"[REGISTRY] REMOVED {entity_id}")
+        return True, L(f"Removed {entity_id} from Entity Registry.", f"Fjernet {entity_id} fra Entity Registry.")
     except Exception as e:
         return False, str(e)
     finally:

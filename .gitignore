@@ -7,4 +7,6 @@ dist/
 release/
 release-assets/
 *.spec
+*.bak
 ha_retro_tui.py
+/config/

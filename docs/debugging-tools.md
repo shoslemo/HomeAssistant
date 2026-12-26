@@ -30,7 +30,15 @@ Export any XREF report to `~/ha_exports/` via **`x`**.
 ---
 
 ## 3. Watchman Dead-References Audit (`Shift+U` or `:audit`)
-Scans dashboards, automations, scripts, scenes, groups, Retro-UI config, and optional YAML files to list every referenced `entity_id` that is currently **MISSING** (no longer exists in HA) or **UNAVAILABLE / UNKNOWN** — helping you catch broken dashboards and dead automations immediately.
+Scans dashboards, automations, scripts, scenes, groups, Retro-UI config, optional YAML files, and Home Assistant's **Entity Registry** (automatically filtering out HA service/action calls like `remote.send_command` or `tts.cloud_say`) to categorize every referenced issue into three clear states:
+- **`[MISSING]`** — ghost reference that no longer exists anywhere in HA (press `Enter` for XREF to see exact locations to clean up)
+- **`[DISABLED]`** — exists in HA Entity Registry but is disabled (`disabled_by`)
+- **`[UNAVAIL]`** — active entity currently reporting `unavailable` or `unknown`
+
+**Single-row & Batch Actions right inside Watchman:**
+- **`Space` / `b`** to mark individual rows, **`a`** to mark/unmark all visible in the current filter (`f`: `ALL` / `MISSING` / `DISABLED` / `UNAVAIL`)
+- **`d`** for instant single-row **Disable / Enable** in HA Entity Registry
+- **`Shift+B`** for **Batch Actions** across all marked entities: *Disable*, *Enable*, *Hide*, *Unhide*, or *Remove from Entity Registry* (with confirmation & full Read-Only protection)
 
 ---
 

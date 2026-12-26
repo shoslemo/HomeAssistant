@@ -87,7 +87,7 @@ jobs:
         shell: pwsh
         run: |
           Copy-Item Retro-UI-py ha_retro_tui.py
-          pyinstaller --onefile --console --clean --name ha-retro-tui --hidden-import _curses --hidden-import curses ha_retro_tui.py
+          pyinstaller --onefile --console --clean --name ha-retro-tui --icon packaging\assets\app.ico --hidden-import _curses --hidden-import curses ha_retro_tui.py
           .\dist\ha-retro-tui.exe --version
           New-Item -ItemType Directory -Force -Path release | Out-Null
           Copy-Item dist\ha-retro-tui.exe "release\ha-retro-tui-v${{ needs.check-version.outputs.version }}-windows-x64.exe"

@@ -104,6 +104,7 @@ Retro-UI is designed to work cleanly over SSH, serial/TTY consoles (using 1-widt
 - Runs a **non-blocking background check** against GitHub Releases on startup (cached for 6 hours; fails silently when offline; toggleable in **Setup** or via `--no-update-check`).
 - When a newer version is published, a clickable **`[UPD vX.Y.Z]`** badge appears in the header bar along with a one-time notice in the status bar and live log.
 - Open the update dialog via **`Help → Check for Updates`**, clicking **`[UPD]`**, or typing **`:update`** in TSO to:
+  - **Update `.py` script directly from GitHub** *(when running from source / VM — validates Python syntax with `ast.parse`, creates an automatic `.bak` backup, writes atomically, and offers instant restart)*
   - Read the full scrollable **Release Notes**
   - Open GitHub Releases in your browser
   - **Download the matching macOS `.pkg` (arm64/x64) or Windows `.exe` installer directly to `~/Downloads/`**
