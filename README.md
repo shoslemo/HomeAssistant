@@ -12,7 +12,7 @@ A single-file, retro-inspired terminal interface (TUI) for **Home Assistant** co
 - **Console**: 4-column layout (*Areas → Domains → Entities → Details*) with an optional live activity log.
 - **IBM 3270 Inspector (`F3` / `i`)**: Live search across all entities, ISPF control form (toggles, text inputs, selectors, sliders), REST debug state & attribute override, service calls, **Raw JSON**, and **History sparklines & bar charts** (`6h` / `24h` / `72h`).
 - **SysMon (`y`)**: System health dashboard showing unavailable/unknown entities, battery levels with retro progress bars, active alerts, ASCII domain statistics, and HA system actions (*check_config*, *reload*, *restart*).
-- **Wallboard Pro (`w`)**: Multiple named Wallboards with customizable grids up to **36–48 tiles** (`2x1` up to `6x6` + custom `Cols×Rows` up to `8x6`), **Kiosk fullscreen mode (`Shift+K`)**, **tile swapping**, **board duplication**, **32 conflict-free unique hotkeys**, **per-tile actions**, **Multi-entity tiles** (up to 12 sub-entities each with its own style: *Big ASCII digits*, *Sparkline*, *Progress bar*, *Status badge*, or *Compact*), and **Status-tinted backgrounds** (with **4-step dimmer brightness gradient**, **automatic RGB bulb color tinting**, **numeric warn/alert thresholds** for power/sensors/aggregates, and adjustable fade opacity `25%–75%` / left bar / solid fill), saved in `~/.ha_dos_wallboards.json`.
+- **Wallboard Pro (`w`)**: Multiple named Wallboards with customizable grids up to **36–48 tiles** (`2x1` up to `6x6` + custom `Cols×Rows` up to `8x6`), **Kiosk fullscreen mode (`Shift+K`)**, **tile swapping**, **board duplication**, **32 conflict-free unique hotkeys**, **independent per-tile target actions** on any tile type (e.g. display a power sensor while Space/hotkey/click toggles or opens the control popup for a separate switch), **Multi-entity tiles** (up to 12 sub-entities — even the same entity repeated with different styles — each with its own style: *Status Banner*, *Big ASCII digits & A–Z words*, *Full-width 24h Chart*, *Mini Sparkline*, *Progress bar*, *Status badge*, or *Compact*, plus optional hide-label, divider lines, quick `←/→` style cycling, and live tile height indicator), and **Status-tinted backgrounds** (with **4-step dimmer brightness gradient**, **automatic RGB bulb color tinting**, **upper load / normal-band numeric thresholds & text/state rules with wildcards & fallback** on both tiles and sub-entities, and adjustable fade opacity `25%–75%` / left bar / solid fill), saved in `~/.ha_dos_wallboards.json`.
 - **CRT Touch / Light-Pen Control Popup & Full Mouse/Touch UI**: Click/tap any Wallboard tile (or press `Enter` on Wallboard/Console) to open a domain-tailored retro button control panel (lights w/ brightness/Kelvin/RGB, locks, covers, climate HVAC/temp, live countdown timers w/ quick presets & duration input, media players, scenes w/ fade, scripts, automations w/ traces, inputs, vacuums). Includes full mouse/touch support across all pages, popups, scroll wheel, right-click tile editing, and a clickable footer hotkey bar.
 - **To-Do (`n` / `Shift+T`)**: View and manage Home Assistant `todo.*` lists (check off items, add with optional due date, edit, delete, and clear completed items).
 
@@ -32,13 +32,14 @@ A single-file, retro-inspired terminal interface (TUI) for **Home Assistant** co
 - **TSO Macros & Aliases (`:macro` / `~/.ha_dos_macros.json`)**: Save multi-step TSO command sequences (e.g. `:macro add movie dim light.living 15%; off light.kitchen`), run them directly as `:movie`, or pin them to Wallboard Macro tiles.
 
 ### IBM TSO Command Line, Debug Tools & Safety
-- **IBM TSO Command Processor (`:`)**: Full keyboard control over Home Assistant with **smart domain-aware `set`** (`set timer.x on 10m`, `set media_player.tv pause`, `set light.living on 50% 2700k`, `set climate.bath 22.5`, etc.), raw debug state override (`set debug` / `rawset`), strict domain shortcuts (`timer`, `media`, `lock`, `unlock`, `scene`, `activate`, `run`, `trigger`, `press`, `dim`, `temp`, `vol`, `pos`), full UI & debug commands (`todo`, `wall`, `kiosk`, `ctrl`, `history`, `fav`, `unfav`, `check`, `readonly`/`ro`, `go`, `find`, `state`, `refs`, `audit`, `diff`, `activity`, `traces`, `registry`, `macro`, `cal`, `alerts`, `call`, `watch`, `theme`, `profile`, `page`, `lang`, `tmpl`, `reload`, `export`), **dynamic entity-aware autocomplete on arguments 1, 2 & 3** (live `source_list`, `hvac_modes`, `preset_modes`, `options`, timer presets), **inline ghost-text** (`Enter` / `→` / `Tab`), custom macros (`:<name>`), and command history.
+- **IBM TSO Command Processor (`:`)**: Full keyboard control over Home Assistant with **smart domain-aware `set`** (`set timer.x on 10m`, `set media_player.tv pause`, `set light.living on 50% 2700k`, `set climate.bath 22.5`, etc.), raw debug state override (`set debug` / `rawset`), strict domain shortcuts (`timer`, `media`, `lock`, `unlock`, `scene`, `activate`, `run`, `trigger`, `press`, `dim`, `temp`, `vol`, `pos`), full UI & debug commands (`todo`, `wall`, `kiosk`, `ctrl`, `history`, `fav`, `unfav`, `check`, `update`, `readonly`/`ro`, `go`, `find`, `state`, `refs`, `audit`, `diff`, `activity`, `traces`, `registry`, `macro`, `cal`, `alerts`, `call`, `watch`, `theme`, `profile`, `page`, `lang`, `tmpl`, `reload`, `export`), **dynamic entity-aware autocomplete on arguments 1, 2 & 3** (live `source_list`, `hvac_modes`, `preset_modes`, `options`, timer presets), **inline ghost-text** (`Enter` / `→` / `Tab`), custom macros (`:<name>`), and command history.
 - **Local Read-Only Mode with Optional PIN (`Shift+L`)**: Blocks all write calls locally inside `Retro-UI-py` without modifying Home Assistant. Supports salted SHA-256 PIN lock, *Always start in Read-Only* (`--readonly`), and *Auto-lock* after inactivity.
 - **Built-in HA Debug Tools**:
   - **Live WebSocket Event Monitor (`o`)** (`ALL (*)`, `state_changed`, `call_service`, `automation_triggered`, `zha_event`, etc.) with pause and JSON viewer
   - **Jinja2 Template Tester (`g`)** against `/api/template` with presets and history
   - **HA Error Log Viewer (`Shift+E`)** (`/api/error_log`) with severity filter and search
   - **Automation Timeline (`Shift+A`)** sorted by `last_triggered`
+- **Built-in GitHub Update Checker (`Help → Check for Updates` / `:update`)**: Non-blocking background check on startup (cached every 6h, toggleable in **Setup** or `--no-update-check`) showing a clickable `[UPD vX.Y.Z]` header badge and one-time startup status notification, with full Release Notes viewer, 1-click browser open, **direct OS/architecture-matched macOS `.pkg` / Windows `.exe` installer download to `~/Downloads/`**, and *Ignore version* support.
 - **Quick Controls, Themes & Customization**:
   - **12 retro themes with live preview** (*DOS Blue/White*, *Dark Blue/White*, *Neon Green/Black*, *IBM 3270 Green*, *IBM 3270 ISPF*, *Black/Amber*, *Commodore 64*, *Borland Slate*, *VT220 Paper*, *Solarized Retro*, etc.)
   - Direct **`+` / `-`** quick-adjust for brightness, temperature, volume, cover, fan, and numbers
@@ -124,6 +125,7 @@ python3 Retro-UI-py --sysmon             # Start directly on SysMon (System Heal
 python3 Retro-UI-py --wallboard          # Start directly on Retro Wallboard
 python3 Retro-UI-py --todo               # Start directly on To-Do lists
 python3 Retro-UI-py --readonly           # Start in local Read-Only mode
+python3 Retro-UI-py --no-update-check    # Disable automatic GitHub update check on startup
 python3 Retro-UI-py --profile Cabin      # Start with a specific HA profile
 python3 Retro-UI-py --config ./my.conf   # Use a custom config file path
 ```
@@ -148,7 +150,7 @@ python3 Retro-UI-py --config ./my.conf   # Use a custom config file path
 | **Space** | Toggle entity (on/off, start/pause timer, play/pause media, run scene/script) |
 | **+ / -** | Quick-adjust brightness, temperature, volume, cover, fan, or number |
 | **Enter** | Open control popup / edit field / jump to Inspector |
-| **Mouse** | Click top menu, dropdowns, panels, and TSO suggestions |
+| **Mouse** | Click top menu, `[UPD]` badge, dropdowns, panels, Wallboard tiles, footer bar, and TSO suggestions |
 
 ### Global Tools & Shortcuts
 
@@ -200,7 +202,7 @@ python3 Retro-UI-py --config ./my.conf   # Use a custom config file path
 | Key / Input | Action |
 |-------------|--------|
 | **Left-click / Enter** | Open **CRT Touch Control Popup** (or tile's configured action / board default) |
-| **Right-click** or **e** | Edit selected tile (mode, sub-entities & styles, press action, unique hotkey, status bg, numeric thresholds, swap position) |
+| **Right-click** or **e** | Edit selected tile (mode, sub-entities & styles, independent target press action, unique hotkey, status bg, numeric & text/state thresholds, swap position) |
 | **Space** | Quick-toggle selected tile (or run Macro / toggle all controllable in multi tile) |
 | **Shift+K** | Toggle **Kiosk Fullscreen Mode** (hides header/menu/footer; `K`, `ESC`, or clicking `[K:Exit Kiosk]` exits) |
 | **[** / **]** or click tab | Switch between saved Wallboards |
@@ -250,6 +252,7 @@ ctrl light.living         # Open CRT Touch Control Popup directly for any entity
 history sensor.power 72   # Open entity directly on Inspector History/Chart tab (6/24/72h)
 fav <id>  |  unfav <id>   # Add or remove entity from Favorites
 check                     # Run Home Assistant configuration validation (check_config)
+update                    # Check GitHub Releases for Retro-UI updates & download installer
 dim light.living 50%      # Set brightness (filters lights + suggests % presets)
 scene movie 2             # Activate scene (filters scene.*, optional transition sec; alias: activate)
 run morning_routine       # Run a script (filters script.*)

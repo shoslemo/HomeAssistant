@@ -7,12 +7,14 @@ import hashlib
 import hmac
 import json
 import os
+import platform
 import re
 import secrets
 import shlex
 import sys
 import threading
 import time
+import webbrowser
 from collections import deque
 from textwrap import wrap
 
@@ -34,7 +36,11 @@ except ImportError:
 # HOME ASSISTANT PYTHON. 80'S RETRO & IBM 3270 MAINFRAME INTERFACE
 # // SONDRE HOSLEMO \\
 
-APP_VERSION = "3.2.0"
+APP_VERSION = "3.2.1"
+GITHUB_REPO = "shoslemo/HomeAssistant"
+GITHUB_RELEASES_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
+GITHUB_RELEASES_URL = f"https://github.com/{GITHUB_REPO}/releases/latest"
+UPDATE_CHECK_INTERVAL_SEC = 6 * 3600
 
 DEFAULT_HA_URL = ""
 DEFAULT_TOKEN = ""
@@ -224,8 +230,14 @@ STATUS_BG_OPACITY_OPTIONS = (25, 40, 55, 75)
 WALLBOARD_GRID_PRESETS = ("2x1", "2x2", "3x2", "3x3", "4x2", "4x3", "4x4", "5x4", "6x4", "6x5", "6x6")
 WALLBOARD_TILE_MODES = ("single", "sparkline", "multi", "aggregate", "todo", "calendar", "macro")
 WALLBOARD_AGG_OPS = ("sum", "avg", "min", "max")
-WALLBOARD_ITEM_STYLES = ("compact", "big", "sparkline", "bar", "badge")
-WALLBOARD_TILE_ACTIONS = ("auto", "popup", "toggle", "entity", "toggle_all", "macro", "inspector", "none")
+WALLBOARD_ITEM_STYLES = ("compact", "banner", "big", "chart", "sparkline", "bar", "badge")
+WALLBOARD_TILE_ACTIONS = ("auto", "popup", "toggle", "entity", "entity_toggle", "toggle_all", "macro", "inspector", "none")
+WALLBOARD_THRESH_KEYS = (
+    "thresh_mode",
+    "thresh_warn", "thresh_alert", "thresh_low_green", "thresh_green_min",
+    "thresh_ok_min", "thresh_ok_max", "thresh_low_alert", "thresh_high_alert", "thresh_band_green",
+    "thresh_state_green", "thresh_state_yellow", "thresh_state_red", "thresh_state_blue", "thresh_state_other",
+)
 WALLBOARD_BOARD_CLICK_MODES = ("popup", "toggle")
 # Kun taster uten konflikt med globale eller Wallboard-egne hurtigtaster (kun aktive på Wallboard)
 WALLBOARD_HOTKEY_CHOICES = (
@@ -258,10 +270,36 @@ BIG_DIGITS = {
     ":": (" ▄ ", "   ", " ▄ "),
     "%": ("▀ █", " █ ", "█ ▀"),
     "°": ("▀█ ", "   ", "   "),
-    "C": ("█▀▀", "█  ", "▀▀▀"),
-    "W": ("█ █", "███", "▀ ▀"),
-    "k": ("█ ▀", "██ ", "▀ ▀"),
     " ": ("  ", "  ", "  "),
+    "A": ("█▀█", "█▀█", "▀ ▀"),
+    "B": ("█▀▄", "█▀▄", "▀▀ "),
+    "C": ("█▀▀", "█  ", "▀▀▀"),
+    "D": ("█▀▄", "█ █", "▀▀ "),
+    "E": ("█▀▀", "█▀▀", "▀▀▀"),
+    "F": ("█▀▀", "█▀▀", "▀  "),
+    "G": ("█▀▀", "█ █", "▀▀▀"),
+    "H": ("█ █", "█▀█", "▀ ▀"),
+    "I": ("▀█▀", " █ ", "▀▀▀"),
+    "J": ("  █", "█ █", "▀▀▀"),
+    "K": ("█ ▀", "██ ", "▀ ▀"),
+    "L": ("█  ", "█  ", "▀▀▀"),
+    "M": ("█▄█", "█ █", "▀ ▀"),
+    "N": ("█▀█", "█ █", "▀ ▀"),
+    "O": ("█▀█", "█ █", "▀▀▀"),
+    "P": ("█▀█", "█▀▀", "▀  "),
+    "Q": ("█▀█", "█ █", "▀▀▄"),
+    "R": ("█▀█", "█▀▄", "▀ ▀"),
+    "S": ("█▀▀", "▀▀█", "▀▀▀"),
+    "T": ("▀█▀", " █ ", " ▀ "),
+    "U": ("█ █", "█ █", "▀▀▀"),
+    "V": ("█ █", "█ █", " ▀ "),
+    "W": ("█ █", "███", "▀ ▀"),
+    "X": ("█ █", " ▀ ", "▀ ▀"),
+    "Y": ("█ █", " ▀ ", " ▀ "),
+    "Z": ("▀▀█", " ▀ ", "▀▀▀"),
+    "Å": ("▄▀▄", "█▀█", "▀ ▀"),
+    "Ø": ("█▀█", "█▄█", "▀▀▀"),
+    "Æ": ("█▀█", "█▀█", "▀ ▀"),
 }
 
 TSO_COMMANDS = [
@@ -273,7 +311,7 @@ TSO_COMMANDS = [
     "todo", "cal", "alerts", "wall", "kiosk", "fav", "unfav",
     "watch", "unwatch", "theme", "profile", "page", "lang",
     "events", "tmpl", "errlog", "check", "reload", "export", "refresh",
-    "readonly", "ro", "help", "quit",
+    "readonly", "ro", "update", "help", "quit",
 ]
 
 # =========================
@@ -311,6 +349,27 @@ config = {
     "auto_lock_minutes": 0,
     "status_bg_opacity": 40,
     "ha_config_path": "",
+    "check_updates": True,
+    "ignored_update_version": "",
+    "last_update_check": 0,
+    "cached_latest_version": "",
+    "cached_latest_url": "",
+}
+
+update_lock = threading.Lock()
+update_state = {
+    "checked": False,
+    "checking": False,
+    "available": False,
+    "latest_version": "",
+    "release_name": "",
+    "release_url": GITHUB_RELEASES_URL,
+    "published_at": "",
+    "body": "",
+    "assets": [],
+    "error": "",
+    "pending_notify": False,
+    "notified_once": False,
 }
 
 # Lokal Read-Only-tilstand (gjelder kun i Retro-UI-py, endrer ingenting i HA)
@@ -854,6 +913,19 @@ def load_config():
                         pass
                 elif k == "ha_config_path":
                     config["ha_config_path"] = os.path.expanduser(v) if v else ""
+                elif k == "check_updates":
+                    config["check_updates"] = parse_bool(v, True)
+                elif k == "ignored_update_version":
+                    config["ignored_update_version"] = v.strip().lstrip("vV")
+                elif k == "last_update_check":
+                    try:
+                        config["last_update_check"] = int(float(v))
+                    except ValueError:
+                        pass
+                elif k == "cached_latest_version":
+                    config["cached_latest_version"] = v.strip().lstrip("vV")
+                elif k == "cached_latest_url":
+                    config["cached_latest_url"] = v.strip()
 
         config["profiles"] = loaded_profiles
         active = config["active_profile"]
@@ -914,6 +986,11 @@ def save_config():
             f.write(f"auto_lock_minutes={config['auto_lock_minutes']}\n")
             f.write(f"status_bg_opacity={config['status_bg_opacity']}\n")
             f.write(f"ha_config_path={config.get('ha_config_path', '')}\n")
+            f.write(f"check_updates={'true' if config.get('check_updates', True) else 'false'}\n")
+            f.write(f"ignored_update_version={config.get('ignored_update_version', '')}\n")
+            f.write(f"last_update_check={int(config.get('last_update_check', 0) or 0)}\n")
+            f.write(f"cached_latest_version={config.get('cached_latest_version', '')}\n")
+            f.write(f"cached_latest_url={config.get('cached_latest_url', '')}\n")
         try:
             os.chmod(CONFIG_PATH, 0o600)
         except OSError:
@@ -922,6 +999,229 @@ def save_config():
     except Exception as e:
         add_log_entry("ERR", f"Kunne ikke lagre konfigfil: {e}", level="error")
         return False
+
+
+# =========================
+# GITHUB OPPDATERINGSSJEKK & INSTALLER-NEDLASTING
+# =========================
+def parse_semver(ver_str):
+    """Parser versjonsstreng som 'v3.2.1' til sammenlignbar heltallstuppel (3, 2, 1)."""
+    clean = str(ver_str or "").strip().lstrip("vV")
+    nums = re.findall(r"\d+", clean)
+    if not nums:
+        return (0, 0, 0)
+    vals = [int(n) for n in nums[:4]]
+    while len(vals) < 3:
+        vals.append(0)
+    return tuple(vals)
+
+
+def is_version_newer(latest_str, current_str=None):
+    """Returnerer True kun dersom latest_str er strengt nyere enn current_str (standard APP_VERSION)."""
+    cur = current_str or APP_VERSION
+    return parse_semver(latest_str) > parse_semver(cur)
+
+
+def get_visible_update_badge():
+    """Returnerer ny versjonsstreng (f.eks. '3.2.2') hvis oppdatering skal vises i header, ellers ''."""
+    with update_lock:
+        if not update_state.get("available"):
+            return ""
+        ver = str(update_state.get("latest_version") or "").strip().lstrip("vV")
+    if not ver or not is_version_newer(ver, APP_VERSION):
+        return ""
+    ignored = str(config.get("ignored_update_version") or "").strip().lstrip("vV")
+    if ignored and parse_semver(ignored) == parse_semver(ver):
+        return ""
+    return ver
+
+
+def is_running_from_git_repo():
+    """Returnerer True hvis kjørt direkte fra en lokal git-klone (ikke frosset/pakket binærfil)."""
+    if getattr(sys, "frozen", False):
+        return False
+    try:
+        base_dir = os.path.dirname(os.path.abspath(__file__))
+        return os.path.isdir(os.path.join(base_dir, ".git"))
+    except Exception:
+        return False
+
+
+def select_platform_release_asset(assets):
+    """Velger best matchende installer-asset fra GitHub Release basert på gjeldende OS og arkitektur."""
+    if not assets or not isinstance(assets, list):
+        return None
+    plat = sys.platform.lower()
+    mach = (platform.machine() or "").lower()
+    is_arm = ("arm" in mach) or ("aarch64" in mach)
+
+    scored = []
+    for a in assets:
+        if not isinstance(a, dict):
+            continue
+        name = str(a.get("name") or "")
+        url = str(a.get("browser_download_url") or "")
+        if not name or not url:
+            continue
+        nl = name.lower()
+        score = 0
+        if plat == "darwin":
+            if nl.endswith(".pkg"):
+                score += 100
+            elif "macos" in nl or "darwin" in nl or "osx" in nl:
+                score += 60
+            else:
+                continue
+            if is_arm and ("arm64" in nl or "aarch64" in nl or "apple" in nl):
+                score += 30
+            elif (not is_arm) and ("x86_64" in nl or "intel" in nl or "amd64" in nl):
+                score += 30
+            elif "universal" in nl:
+                score += 20
+        elif plat == "win32":
+            if nl.endswith(".exe"):
+                score += 100
+                if "setup" in nl or "install" in nl:
+                    score += 30
+            elif ("win" in nl) and nl.endswith(".zip"):
+                score += 50
+            else:
+                continue
+        else:
+            if "linux" in nl:
+                score += 80
+            else:
+                continue
+        scored.append((score, a))
+    if not scored:
+        return None
+    scored.sort(key=lambda x: x[0], reverse=True)
+    return scored[0][1]
+
+
+def check_github_updates(force=False, timeout=5):
+    """Sjekker GitHub Releases for nyere versjon. Returnerer kopi av update_state.
+    Ved force=False respekteres UPDATE_CHECK_INTERVAL_SEC (6t) og cached_latest_version."""
+    now = int(time.time())
+    if not force:
+        last_chk = int(config.get("last_update_check", 0) or 0)
+        cached_v = str(config.get("cached_latest_version") or "").strip().lstrip("vV")
+        cached_u = str(config.get("cached_latest_url") or "").strip() or GITHUB_RELEASES_URL
+        if last_chk > 0 and (now - last_chk) < UPDATE_CHECK_INTERVAL_SEC:
+            avail = bool(cached_v and is_version_newer(cached_v, APP_VERSION))
+            with update_lock:
+                update_state["checked"] = True
+                update_state["available"] = avail
+                update_state["latest_version"] = cached_v or APP_VERSION
+                update_state["release_url"] = cached_u
+                if avail and not update_state["notified_once"]:
+                    ignored = str(config.get("ignored_update_version") or "").strip().lstrip("vV")
+                    if not (ignored and parse_semver(ignored) == parse_semver(cached_v)):
+                        update_state["pending_notify"] = True
+                return dict(update_state)
+
+    with update_lock:
+        update_state["checking"] = True
+        update_state["error"] = ""
+
+    try:
+        r = requests.get(
+            GITHUB_RELEASES_API,
+            headers={
+                "Accept": "application/vnd.github+json",
+                "User-Agent": f"HA-Retro-TUI/{APP_VERSION}",
+            },
+            timeout=timeout,
+        )
+        r.raise_for_status()
+        data = r.json()
+        tag = str(data.get("tag_name") or "").strip()
+        ver = tag.lstrip("vV")
+        rel_name = str(data.get("name") or tag or f"v{ver}").strip()
+        html_url = str(data.get("html_url") or GITHUB_RELEASES_URL).strip()
+        pub_raw = str(data.get("published_at") or "")
+        pub_date = pub_raw[:10] if len(pub_raw) >= 10 else pub_raw
+        body = str(data.get("body") or "").strip()
+        assets = data.get("assets") if isinstance(data.get("assets"), list) else []
+        avail = bool(ver and is_version_newer(ver, APP_VERSION))
+
+        with update_lock:
+            update_state.update({
+                "checked": True,
+                "checking": False,
+                "available": avail,
+                "latest_version": ver or APP_VERSION,
+                "release_name": rel_name,
+                "release_url": html_url,
+                "published_at": pub_date,
+                "body": body,
+                "assets": assets,
+                "error": "",
+            })
+            if avail and not update_state["notified_once"]:
+                ignored = str(config.get("ignored_update_version") or "").strip().lstrip("vV")
+                if not (ignored and parse_semver(ignored) == parse_semver(ver)):
+                    update_state["pending_notify"] = True
+
+        config["last_update_check"] = now
+        config["cached_latest_version"] = ver
+        config["cached_latest_url"] = html_url
+        save_config()
+    except Exception as e:
+        with update_lock:
+            update_state["checking"] = False
+            update_state["checked"] = True
+            update_state["error"] = str(e)
+    with update_lock:
+        return dict(update_state)
+
+
+def start_background_update_check(disabled_by_cli=False):
+    """Starter en ikke-blokkerende bakgrunnstråd for å sjekke GitHub Releases ved oppstart."""
+    if disabled_by_cli or not config.get("check_updates", True):
+        return
+
+    def _worker():
+        time.sleep(1.2)
+        check_github_updates(force=False, timeout=5)
+
+    t = threading.Thread(target=_worker, daemon=True)
+    t.start()
+
+
+def download_release_asset_to_downloads(asset):
+    """Laster ned valgt GitHub Release-installer til ~/Downloads/ via streaming. Returnerer (ok, melding)."""
+    if not asset or not asset.get("browser_download_url"):
+        return False, L("No matching installer asset found.", "Fant ingen matchende installer-fil.")
+    url = str(asset["browser_download_url"])
+    raw_name = os.path.basename(str(asset.get("name") or "Retro-UI-installer"))
+    safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", raw_name) or "Retro-UI-installer"
+    dl_dir = os.path.expanduser("~/Downloads")
+    try:
+        os.makedirs(dl_dir, exist_ok=True)
+        dest = os.path.join(dl_dir, safe_name)
+        if os.path.exists(dest):
+            stem, ext = os.path.splitext(safe_name)
+            ts = time.strftime("%Y%m%d_%H%M%S")
+            dest = os.path.join(dl_dir, f"{stem}_{ts}{ext}")
+        with requests.get(
+            url,
+            headers={"User-Agent": f"HA-Retro-TUI/{APP_VERSION}"},
+            stream=True,
+            timeout=60,
+        ) as r:
+            r.raise_for_status()
+            total_bytes = 0
+            with open(dest, "wb") as f:
+                for chunk in r.iter_content(chunk_size=65536):
+                    if chunk:
+                        f.write(chunk)
+                        total_bytes += len(chunk)
+        mb = total_bytes / (1024 * 1024)
+        add_log_entry("DU", f"[UPD] Downloaded {os.path.basename(dest)} ({mb:.1f} MB)")
+        return True, L(f"Downloaded to {dest} ({mb:.1f} MB)", f"Lastet ned til {dest} ({mb:.1f} MB)")
+    except Exception as e:
+        return False, L(f"Download failed: {e}", f"Nedlasting feilet: {e}")
 
 
 # =========================
@@ -2468,45 +2768,150 @@ def get_entity_status_bg(entity):
     return None
 
 
+def _match_state_rule_list(val_str, rule_str):
+    """Matcher en tilstandsverdi mot brukerens regelstreng (støtter ';', '|', ',', og '*'/'?' wildcards)."""
+    if not rule_str:
+        return False
+    vs = str(val_str).strip().lower()
+    raw = str(rule_str).strip().lower()
+    if not raw:
+        return False
+
+    def _match_one(pat):
+        p = pat.strip().lower()
+        if not p:
+            return False
+        if "*" in p or "?" in p:
+            rx = "^" + re.escape(p).replace(r"\*", ".*").replace(r"\?", ".") + "$"
+            return re.match(rx, vs) is not None
+        return vs == p
+
+    # Støtt eksakt hele strengen først (så verdier med komma som "1.00,1.00" alltid treffer!)
+    if ";" not in raw and "|" not in raw and _match_one(raw):
+        return True
+    if ";" in raw or "|" in raw:
+        parts = re.split(r"[;|]", raw)
+    else:
+        parts = raw.split(",")
+    return any(_match_one(p) for p in parts)
+
+
+def get_threshold_summary(obj):
+    """Returnerer kort tekstlig oppsummering av aktive grenseverdier (tall eller tekst) for rute eller underentitet."""
+    if not obj:
+        return L("Off (optional)", "Av (valgfri)")
+    tm_v = str(obj.get("thresh_mode") or "upper").lower()
+    if tm_v == "state":
+        tp = []
+        if obj.get("thresh_state_red"):
+            tp.append(f"{L('Red', 'Rød')}:{str(obj['thresh_state_red'])[:14]}")
+        if obj.get("thresh_state_yellow"):
+            tp.append(f"{L('Yel', 'Gul')}:{str(obj['thresh_state_yellow'])[:14]}")
+        if obj.get("thresh_state_green"):
+            tp.append(f"{L('Grn', 'Grønn')}:{str(obj['thresh_state_green'])[:14]}")
+        if obj.get("thresh_state_blue"):
+            tp.append(f"{L('Blu', 'Blå')}:{str(obj['thresh_state_blue'])[:14]}")
+        other = str(obj.get("thresh_state_other") or "none").lower()
+        if other != "none":
+            tp.append(f"{L('Other', 'Ellers')}:{other}")
+        return f"{L('Text', 'Tekst')} ({', '.join(tp)})" if tp else L("Text (no rules yet)", "Tekst (ingen regler)")
+    if tm_v == "band" and any(obj.get(k) is not None for k in ("thresh_ok_min", "thresh_ok_max", "thresh_low_alert", "thresh_high_alert")):
+        tp = []
+        omin, omax = obj.get("thresh_ok_min"), obj.get("thresh_ok_max")
+        if omin is not None or omax is not None:
+            tp.append(f"OK:{'' if omin is None else f'{omin:g}'}–{'' if omax is None else f'{omax:g}'}")
+        if obj.get("thresh_low_alert") is not None:
+            tp.append(f"<{obj['thresh_low_alert']:g}")
+        if obj.get("thresh_high_alert") is not None:
+            tp.append(f">{obj['thresh_high_alert']:g}")
+        return f"{L('Band', 'Bånd')} ({', '.join(tp)})"
+    if obj.get("thresh_warn") is not None or obj.get("thresh_alert") is not None or obj.get("thresh_low_green"):
+        tp = []
+        if obj.get("thresh_warn") is not None:
+            tp.append(f"{L('Warn', 'Gul')}≥{obj['thresh_warn']:g}")
+        if obj.get("thresh_alert") is not None:
+            tp.append(f"{L('Red', 'Rød')}≥{obj['thresh_alert']:g}")
+        if obj.get("thresh_low_green"):
+            gm = obj.get("thresh_green_min")
+            tp.append(f"{L('Green', 'Grønn')}≥{gm:g}" if gm is not None else L("Low=Green", "Lav=Grønn"))
+        return ", ".join(tp)
+    return L("Off (optional)", "Av (valgfri)")
+
+
 def get_numeric_threshold_bg(val, tile):
-    """Returnerer (bg_256, fg_256) basert på egendefinerte grenseverdier på en rute.
-    Støtter både 'upper' (belastning: <Gul <Rød) og 'band' (normalområde: Lav ↔ Normal ↔ Høy)."""
+    """Returnerer (bg_256, fg_256) basert på egendefinerte grenseverdier på en rute eller underentitet.
+    Støtter 'upper' (belastning: OK < Gul < Rød), 'band' (normalområde: Lav ↔ OK ↔ Høy) og 'state' (tekst-/statusregler)."""
     if val is None or not tile or getattr(curses, "COLORS", 0) < 256:
-        return None
-    try:
-        v = float(val)
-    except (ValueError, TypeError):
         return None
     light_theme = config.get("theme") == "VT220 Papir (Lys)"
     t_mode = str(tile.get("thresh_mode") or "upper").lower()
+
+    def _c(name):
+        cmap = {
+            "red": (224, 16) if light_theme else (52, 231),
+            "yellow": (229, 16) if light_theme else (58, 231),
+            "green": (194, 16) if light_theme else (22, 231),
+            "blue": (195, 16) if light_theme else (24, 231),
+        }
+        return cmap.get(name)
+
+    if t_mode == "state":
+        r_red = tile.get("thresh_state_red")
+        r_yel = tile.get("thresh_state_yellow")
+        r_grn = tile.get("thresh_state_green")
+        r_blu = tile.get("thresh_state_blue")
+        other = str(tile.get("thresh_state_other") or "none").lower()
+        if not any((r_red, r_yel, r_grn, r_blu)) and other == "none":
+            return None
+        val_s = str(val).strip()
+        if _match_state_rule_list(val_s, r_red):
+            return _c("red")
+        if _match_state_rule_list(val_s, r_yel):
+            return _c("yellow")
+        if _match_state_rule_list(val_s, r_grn):
+            return _c("green")
+        if _match_state_rule_list(val_s, r_blu):
+            return _c("blue")
+        return _c(other)
+
+    has_num_rules = (
+        (t_mode == "band" and any(tile.get(k) is not None for k in ("thresh_ok_min", "thresh_ok_max", "thresh_low_alert", "thresh_high_alert")))
+        or (t_mode != "band" and (tile.get("thresh_warn") is not None or tile.get("thresh_alert") is not None or bool(tile.get("thresh_low_green", False))))
+    )
+    if not has_num_rules:
+        return None
+
+    try:
+        v = float(val)
+    except (ValueError, TypeError):
+        # Tallkort med aktive grenser som blir unavailable/unknown/error lyser rødt automatisk
+        if str(val).strip().lower() in ("unavailable", "unknown", "error", "problem", "alarm"):
+            return _c("red")
+        return None
 
     if t_mode == "band":
         ok_min = tile.get("thresh_ok_min")
         ok_max = tile.get("thresh_ok_max")
         lo_al = tile.get("thresh_low_alert")
         hi_al = tile.get("thresh_high_alert")
-        if ok_min is None and ok_max is None and lo_al is None and hi_al is None:
-            return None
         if (lo_al is not None and v < float(lo_al)) or (hi_al is not None and v > float(hi_al)):
-            return (224, 16) if light_theme else (52, 231)
+            return _c("red")
         if (ok_min is not None and v < float(ok_min)) or (ok_max is not None and v > float(ok_max)):
-            return (229, 16) if light_theme else (58, 231)
+            return _c("yellow")
         if tile.get("thresh_band_green", True):
-            return (194, 16) if light_theme else (22, 231)
+            return _c("green")
         return None
 
     tw = tile.get("thresh_warn")
     ta = tile.get("thresh_alert")
     low_green = bool(tile.get("thresh_low_green", False))
     g_min = tile.get("thresh_green_min")
-    if tw is None and ta is None and not low_green:
-        return None
     if ta is not None and v >= float(ta):
-        return (224, 16) if light_theme else (52, 231)
+        return _c("red")
     if tw is not None and v >= float(tw):
-        return (229, 16) if light_theme else (58, 231)
+        return _c("yellow")
     if low_green and (g_min is None or v >= float(g_min)):
-        return (194, 16) if light_theme else (22, 231)
+        return _c("green")
     return None
 
 
@@ -2772,6 +3177,8 @@ def draw_header(stdscr, current_page="console"):
     page_tag = tag_map.get(current_page, L(" [CONSOLE] ", " [KONSOLL] "))
     ro_tag = L(" [RO/LOCKED] ", " [RO/LÅST] ") if is_read_only() else ""
     caps_tag = " [CAPS LOCK] " if is_caps_lock_on() else ""
+    upd_ver = get_visible_update_badge()
+    upd_tag = f" [UPD v{upd_ver}] " if upd_ver else ""
     text = f" {config['title']} "
     prof_tag = f"[{config.get('active_profile', DEFAULT_PROFILE_NAME)}] {time.strftime('%H:%M:%S')}"
     row_t = 0 if config.get("header_style", "classic") == "compact" else 1
@@ -2788,6 +3195,11 @@ def draw_header(stdscr, current_page="console"):
     if caps_tag:
         safe_addstr(stdscr, row_t, left_end + 1, caps_tag, curses.color_pair(6) | curses.A_BOLD | curses.A_REVERSE)
         left_end += 1 + len(caps_tag)
+    if upd_tag and (left_end + 2 + len(upd_tag) < w - 2):
+        ux = left_end + 1
+        safe_addstr(stdscr, row_t, ux, upd_tag, curses.color_pair(5) | curses.A_BOLD | curses.A_REVERSE)
+        register_hitbox(row_t, ux, row_t, ux + len(upd_tag) - 1, "header_update", True)
+        left_end = ux + len(upd_tag)
     x = max(left_end + 2, (w - len(text)) // 2)
     safe_addstr(stdscr, row_t, x, text, attr | curses.A_BOLD)
     if w - len(prof_tag) - 2 > x + len(text):
@@ -4833,51 +5245,58 @@ def parse_grid_dims(grid_str):
 
 
 def normalize_tile_items(tile):
-    """Sikrer at tile['items'] (med individuell visning per underentitet) og tile['entities'] alltid er synkronisert."""
+    """Sikrer at tile['items'] (med individuell visning + grenseverdier per underentitet) og tile['entities'] alltid er synkronisert.
+    Tillater at samme entity_id vises flere ganger med ulike stiler (f.eks. big + chart) i multi-kort.
+    Muterer både tile['items']-listen og hvert item-dict IN-PLACE slik at redigeringsdialoger aldri mister objekt-referanser under redraw_background()."""
     raw_items = tile.get("items")
     raw_ents = tile.get("entities") or []
     items = []
     if isinstance(raw_items, list) and raw_items:
-        seen = set()
+        seen_ids = set()
         for it in raw_items:
             if isinstance(it, dict) and it.get("entity_id"):
                 eid = str(it["entity_id"]).strip()
-                if eid and eid not in seen:
-                    seen.add(eid)
+                if eid:
+                    seen_ids.add(eid)
                     st = it.get("style", "compact")
                     if st not in WALLBOARD_ITEM_STYLES:
                         st = "compact"
                     sb = str(it.get("status_bg") or "auto").lower()
                     if sb not in ("auto", "on", "off"):
                         sb = "auto"
-                    items.append({
-                        "entity_id": eid,
-                        "label": str(it.get("label") or ""),
-                        "style": st,
-                        "status_bg": sb,
-                    })
-        # Ta med evt. ekstra entiteter lagt direkte i entities[]
+                    it["entity_id"] = eid
+                    it["label"] = str(it.get("label") or "")
+                    it["style"] = st
+                    it["status_bg"] = sb
+                    it["show_label"] = bool(it.get("show_label", True))
+                    it["divider"] = bool(it.get("divider", False))
+                    items.append(it)
+        # Ta med evt. ekstra entiteter lagt direkte i entities[] som ikke finnes i items[]
         for eid in raw_ents:
             eid_s = str(eid).strip()
-            if eid_s and eid_s not in seen:
-                seen.add(eid_s)
-                items.append({"entity_id": eid_s, "label": "", "style": "compact", "status_bg": "auto"})
+            if eid_s and eid_s not in seen_ids:
+                seen_ids.add(eid_s)
+                items.append({"entity_id": eid_s, "label": "", "style": "compact", "status_bg": "auto", "show_label": True, "divider": False})
     else:
-        seen = set()
+        seen_ids = set()
         for eid in raw_ents:
             eid_s = str(eid).strip()
-            if eid_s and eid_s not in seen:
-                seen.add(eid_s)
-                items.append({"entity_id": eid_s, "label": "", "style": "compact", "status_bg": "auto"})
-    tile["items"] = items
-    tile["entities"] = [it["entity_id"] for it in items]
-    return items
+            if eid_s and eid_s not in seen_ids:
+                seen_ids.add(eid_s)
+                items.append({"entity_id": eid_s, "label": "", "style": "compact", "status_bg": "auto", "show_label": True, "divider": False})
+    if isinstance(raw_items, list):
+        raw_items[:] = items
+        tile["items"] = raw_items
+    else:
+        tile["items"] = items
+    tile["entities"] = list(dict.fromkeys(it["entity_id"] for it in tile["items"]))
+    return tile["items"]
 
 
 def sync_tile_entities(tile):
-    """Synkroniserer tile['entities'] fra tile['items']."""
+    """Synkroniserer deduplisert tile['entities'] fra tile['items']."""
     items = tile.setdefault("items", [])
-    tile["entities"] = [it["entity_id"] for it in items if isinstance(it, dict) and it.get("entity_id")]
+    tile["entities"] = list(dict.fromkeys(it["entity_id"] for it in items if isinstance(it, dict) and it.get("entity_id")))
     return tile["entities"]
 
 
@@ -5132,12 +5551,46 @@ def compute_aggregate_tile(resolved, agg_op="sum"):
 
 def get_item_style_label(style):
     return {
-        "compact": L("Compact (name + state)", "Kompakt (navn + status)"),
-        "big": L("Big digits (ASCII)", "Store tall (ASCII)"),
-        "sparkline": L("Sparkline (value + graph)", "Sparkline (verdi + graf)"),
-        "bar": L("Progress bar ([████░░] %)", "Fremdriftslinje ([████░░] %)"),
-        "badge": L("Status badge ([ STATE ])", "Statusmerke ([ STATUS ])"),
+        "compact": L("Compact (1L: name + state)", "Kompakt (1L: navn + status)"),
+        "banner": L("Status Banner (2L: big status block + bg)", "Status-blokk (2L: stor status + bakgrunn)"),
+        "big": L("Big ASCII (3-4L: huge digits / ON-OFF)", "Store tall/ord (3-4L: stor 7-seg ASCII)"),
+        "chart": L("Full Chart (2-3L: full-width 24h graph)", "Full graf (2-3L: bred 24t-graf + Min/Maks)"),
+        "sparkline": L("Mini Sparkline (1L: value + mini graph)", "Mini-sparkline (1L: verdi + kort graf)"),
+        "bar": L("Progress bar (1L: [████░░] %)", "Fremdriftslinje (1L: [████░░] %)"),
+        "badge": L("Status badge (1L: [ STATE ])", "Statusmerke (1L: [ STATUS ])"),
     }.get(style, style)
+
+
+def estimate_multi_item_height(item, is_last=False):
+    """Beregner forventet antall linjer en underentitet bruker i et Multi-kort."""
+    st = item.get("style", "compact")
+    show_lbl = bool(item.get("show_label", True))
+    if st == "big":
+        h_need = 4 if show_lbl else 3
+    elif st == "banner":
+        h_need = 2
+    elif st == "chart":
+        h_need = 3 if show_lbl else 2
+    else:
+        h_need = 1
+    if bool(item.get("divider", False)) and not is_last:
+        h_need += 1
+    return h_need
+
+
+def estimate_tile_inner_height(stdscr, board):
+    """Estimerer tilgjengelig indre linjehøyde for én rute i gjeldende terminalstørrelse og rutenett."""
+    try:
+        h, _ = stdscr.getmaxyx()
+    except Exception:
+        return 8
+    _, rows_n = parse_grid_dims((board or {}).get("grid", "3x3"))
+    top = get_content_top()
+    watch_h = 1 if config.get("watchlist") else 0
+    bottom = h - get_footer_height() - watch_h - 1
+    avail_h = max(3, bottom - (top + 1) + 1)
+    tile_h = max(3, avail_h // max(1, rows_n))
+    return max(1, tile_h - 2)
 
 
 def get_tile_action_label(action, tile=None):
@@ -5145,82 +5598,123 @@ def get_tile_action_label(action, tile=None):
         "auto": L("Auto (follow board/entity)", "Auto (følg board/entitet)"),
         "popup": L("Open Control Popup", "Åpne kontroll-popup"),
         "toggle": L("Direct Toggle (on/off)", "Direkte toggle (på/av)"),
-        "entity": L("Control specific sub-entity", "Styr valgt underentitet"),
+        "entity": L("Control target entity (popup)", "Styr annen entitet (popup)"),
+        "entity_toggle": L("Toggle target entity directly", "Veksle annen entitet direkte"),
         "toggle_all": L("Toggle all controllable in tile", "Toggle alle styrbare i ruten"),
         "macro": L("Run TSO Macro", "Kjør TSO-makro"),
         "inspector": L("Open in IBM 3270 Inspector", "Åpne i IBM 3270 Inspektør"),
         "none": L("None (display only)", "Ingen (kun visning)"),
     }.get(action, action)
-    if tile and action == "entity" and tile.get("action_entity"):
+    if tile and action in ("entity", "entity_toggle") and tile.get("action_entity"):
         return f"{base} ({tile['action_entity']})"
     if tile and action == "macro" and tile.get("action_macro"):
         return f"{base} (:{tile['action_macro']})"
     return base
 
 
-def wallboard_edit_multi_items_dialog(stdscr, tile, tile_idx):
-    """Oversiktlig liste-editor for underentiteter i en Multi-entitet-rute (stil, navn, rekkefølge)."""
+def wallboard_edit_multi_items_dialog(stdscr, tile, tile_idx, board=None):
+    """Oversiktlig liste-editor for underentiteter i en Multi-entitet-rute (←/→ bytter stil direkte, Enter for alle valg)."""
     items = normalize_tile_items(tile)
     selected_row = 0
     while True:
         rows = []
         row_ids = []
+        tot_h = 0
         for i, it in enumerate(items):
             eid = it["entity_id"]
-            st_tag = it.get("style", "compact").upper()[:5]
+            st_name = it.get("style", "compact")
+            st_tag = st_name.upper()[:6]
+            ih = estimate_multi_item_height(it, is_last=(i == len(items) - 1))
+            tot_h += ih
             lbl_txt = it.get("label") or ""
             with entities_lock:
                 ent = entity_by_id.get(eid)
             fn = lbl_txt or (str(ent.get("attributes", {}).get("friendly_name", eid)) if ent else eid)
             cur_st = f"[{ent.get('state', '?')}]" if ent else "[?]"
-            rows.append(f"{i + 1}. [{st_tag:<5}] {fn[:24]} ({eid}) {cur_st} ▸")
+            flags = []
+            if it.get("status_bg") == "on":
+                flags.append("BG")
+            if get_threshold_summary(it) != L("Off (optional)", "Av (valgfri)"):
+                flags.append("TH")
+            if not it.get("show_label", True):
+                flags.append("NoLbl")
+            if it.get("divider", False):
+                flags.append("─")
+            ftag = f" ({','.join(flags)})" if flags else ""
+            rows.append(f"{i + 1}. [{st_tag:<6} {ih}L] {fn[:20]} {cur_st}{ftag} ▸")
             row_ids.append(("item", i))
-        rows.append(L("+ Add sub-entity...", "+ Legg til underentitet..."))
+        rows.append(L("+ Add sub-entity (same entity allowed w/ other style)...", "+ Legg til underentitet (samme entitet tillatt m/ annen stil)..."))
         row_ids.append(("add", -1))
         rows.append(L("Done (back to tile)", "Ferdig (tilbake til rute)"))
         row_ids.append(("done", -1))
 
+        avail_h = estimate_tile_inner_height(stdscr, board) if board is not None else 0
+        h_info = f" │ {L('Height', 'Høyde')}: {tot_h}/{avail_h}L" if avail_h > 0 else f" │ {tot_h}L"
         init_idx = max(0, min(selected_row, len(rows) - 1))
         ch = list_popup(
             stdscr,
-            f"{L('Sub-entities in Tile', 'Underentiteter i rute')} [{tile_idx + 1}] ({len(items)}/12)",
+            f"{L('Sub-entities – Tile', 'Underentiteter – Rute')} [{tile_idx + 1}] ({len(items)}/12){h_info}  [←/→: {L('style', 'stil')}]",
             rows,
             initial_index=init_idx,
+            allow_lr=True,
         )
+        lr_top = 0
+        if isinstance(ch, tuple) and len(ch) == 2 and ch[0] in ("__LEFT__", "__RIGHT__"):
+            lr_top = -1 if ch[0] == "__LEFT__" else 1
+            ch = ch[1]
         if not ch or ch not in rows:
+            tile["items"] = items
             sync_tile_entities(tile)
             save_wallboards()
             return
         selected_row = rows.index(ch)
         kind, idx = row_ids[selected_row]
         if kind == "done":
+            if lr_top != 0:
+                continue
+            tile["items"] = items
             sync_tile_entities(tile)
             save_wallboards()
             return
         if kind == "add":
+            if lr_top != 0:
+                continue
             if len(items) >= 12:
                 list_popup(stdscr, L("Limit reached", "Grense nådd"), [L("Maximum 12 sub-entities per tile.", "Maks 12 underentiteter per rute.")])
                 continue
             picked = pick_entity_popup(stdscr, f"{L('Add sub-entity to tile', 'Legg til underentitet i rute')} [{tile_idx + 1}]")
             if picked:
-                if not any(x["entity_id"] == picked for x in items):
-                    items.append({"entity_id": picked, "label": "", "style": "compact"})
-                    sync_tile_entities(tile)
-                    save_wallboards()
-                    selected_row = len(items) - 1
+                items.append({"entity_id": picked, "label": "", "style": "compact", "status_bg": "auto", "show_label": True, "divider": False})
+                tile["items"] = items
+                sync_tile_entities(tile)
+                save_wallboards()
+                selected_row = len(items) - 1
             continue
         if kind == "item" and 0 <= idx < len(items):
+            if lr_top != 0:
+                st_cur = items[idx].get("style", "compact")
+                si = WALLBOARD_ITEM_STYLES.index(st_cur) if st_cur in WALLBOARD_ITEM_STYLES else 0
+                items[idx]["style"] = WALLBOARD_ITEM_STYLES[(si + lr_top) % len(WALLBOARD_ITEM_STYLES)]
+                tile["items"] = items
+                save_wallboards()
+                continue
             sub_act = "style"
             while True:
                 it = items[idx]
                 st_cur = it.get("style", "compact")
                 lbl_cur = it.get("label") or L("(auto from entity)", "(auto fra entitet)")
+                show_lbl_cur = bool(it.get("show_label", True))
+                div_cur = bool(it.get("divider", False))
                 sb_cur = str(it.get("status_bg") or "auto")
                 sb_lbl = {"auto": L("Auto (follow tile)", "Auto (følg rute)"), "on": L("On", "På"), "off": L("Off", "Av")}.get(sb_cur, sb_cur)
+                th_lbl = get_threshold_summary(it)
                 sub_pairs = [
                     ("style", f"{L('Display style ', 'Visningsstil  ')}: {get_item_style_label(st_cur)} ▸"),
                     ("label", f"{L('Custom label  ', 'Egendef. navn ')}: {lbl_cur}"),
+                    ("show_label", f"{L('Show label    ', 'Vis navn      ')}: {L('Yes', 'Ja') if show_lbl_cur else L('No (compact – saves 1 line)', 'Nei (kompakt – sparer 1 linje)')}"),
                     ("status_bg", f"{L('Status bg     ', 'Status-bakgr. ')}: {sb_lbl} ▸"),
+                    ("thresholds", f"{L('Thresholds    ', 'Grenseverdier ')}: {th_lbl} ▸"),
+                    ("divider", f"{L('Divider line  ', 'Skillelinje   ')}: {L('On (─── below)', 'På (─── under)') if div_cur else L('Off', 'Av')}"),
                 ]
                 if idx > 0:
                     sub_pairs.append(("up", L("Move up ↑", "Flytt opp ↑")))
@@ -5250,23 +5744,35 @@ def wallboard_edit_multi_items_dialog(stdscr, tile, tile_idx):
                     if lr_d != 0:
                         si = WALLBOARD_ITEM_STYLES.index(st_cur) if st_cur in WALLBOARD_ITEM_STYLES else 0
                         it["style"] = WALLBOARD_ITEM_STYLES[(si + lr_d) % len(WALLBOARD_ITEM_STYLES)]
+                        tile["items"] = items
                         save_wallboards()
                     else:
                         s_opts = [(s, get_item_style_label(s)) for s in WALLBOARD_ITEM_STYLES]
                         new_s = pick_setting_option(stdscr, L("Select sub-entity style", "Velg visningsstil for underentitet"), s_opts, st_cur)
                         if new_s:
                             it["style"] = new_s
+                            tile["items"] = items
                             save_wallboards()
                 elif sact == "label" and lr_d == 0:
                     nv = input_popup(stdscr, L("Sub-entity Label", "Navn på underentitet"), L("Custom label (empty = auto):", "Egendefinert navn (tomt = auto):"), initial_value=it.get("label", ""), max_len=32)
                     if nv is not None:
                         it["label"] = nv
+                        tile["items"] = items
                         save_wallboards()
+                elif sact == "show_label":
+                    it["show_label"] = not show_lbl_cur
+                    tile["items"] = items
+                    save_wallboards()
+                elif sact == "divider":
+                    it["divider"] = not div_cur
+                    tile["items"] = items
+                    save_wallboards()
                 elif sact == "status_bg":
                     sb_opts = ("auto", "on", "off")
                     if lr_d != 0:
                         si = sb_opts.index(sb_cur) if sb_cur in sb_opts else 0
                         it["status_bg"] = sb_opts[(si + lr_d) % len(sb_opts)]
+                        tile["items"] = items
                         save_wallboards()
                     else:
                         picked_sb = pick_setting_option(
@@ -5277,21 +5783,29 @@ def wallboard_edit_multi_items_dialog(stdscr, tile, tile_idx):
                         )
                         if picked_sb:
                             it["status_bg"] = picked_sb
+                            tile["items"] = items
                             save_wallboards()
+                elif sact == "thresholds" and lr_d == 0:
+                    wallboard_edit_thresholds_dialog(stdscr, it, tile_idx, title_override=f"{L('Thresholds – Sub-entity', 'Grenseverdier – Underentitet')}: {it['entity_id']}")
+                    tile["items"] = items
+                    save_wallboards()
                 elif sact == "up" and idx > 0 and lr_d == 0:
                     items[idx - 1], items[idx] = items[idx], items[idx - 1]
                     idx -= 1
                     selected_row = idx
+                    tile["items"] = items
                     sync_tile_entities(tile)
                     save_wallboards()
                 elif sact == "down" and idx < len(items) - 1 and lr_d == 0:
                     items[idx + 1], items[idx] = items[idx], items[idx + 1]
                     idx += 1
                     selected_row = idx
+                    tile["items"] = items
                     sync_tile_entities(tile)
                     save_wallboards()
                 elif sact == "remove" and lr_d == 0:
                     items.pop(idx)
+                    tile["items"] = items
                     sync_tile_entities(tile)
                     save_wallboards()
                     selected_row = max(0, min(idx, len(items)))
@@ -5361,20 +5875,44 @@ def _prompt_optional_float(stdscr, title, prompt, cur_val):
         return False, cur_val
 
 
-def wallboard_edit_thresholds_dialog(stdscr, tile, tile_idx):
-    """Konfigurer grenseverdier for statusfarge (Modus: Øvre grense / Normalområde-bånd)."""
+def wallboard_edit_thresholds_dialog(stdscr, tile, tile_idx, title_override=None):
+    """Konfigurer grenseverdier for statusfarge (Modus: Øvre grense / Normalområde-bånd / Tekst-status)."""
     sel_a = "mode"
+    thresh_modes = ("upper", "band", "state")
+    other_opts = ("none", "green", "yellow", "red", "blue")
     while True:
         t_mode = str(tile.get("thresh_mode") or "upper").lower()
-        mode_lbl = (
-            L("Normal band (Low ↔ OK ↔ High)", "Normalområde (Lav ↔ OK ↔ Høy)")
-            if t_mode == "band"
-            else L("Upper load (OK < Warn < Alert)", "Øvre grense (OK < Gul < Rød)")
-        )
+        if t_mode not in thresh_modes:
+            t_mode = "upper"
+        mode_lbl = {
+            "upper": L("Upper load (OK < Warn < Alert)", "Øvre grense (OK < Gul < Rød)"),
+            "band": L("Normal band (Low ↔ OK ↔ High)", "Normalområde (Lav ↔ OK ↔ Høy)"),
+            "state": L("Text / State rules (on, heating, ...)", "Tekst / Status-regler (on, heating, ...)"),
+        }[t_mode]
         ns = L("(not set)", "(ikke satt)")
         pairs = [("mode", f"{L('Mode          ', 'Modus         ')}: {mode_lbl} ▸")]
 
-        if t_mode == "band":
+        if t_mode == "state":
+            s_grn = tile.get("thresh_state_green") or ""
+            s_yel = tile.get("thresh_state_yellow") or ""
+            s_red = tile.get("thresh_state_red") or ""
+            s_blu = tile.get("thresh_state_blue") or ""
+            s_oth = str(tile.get("thresh_state_other") or "none").lower()
+            oth_lbl = {
+                "none": L("Off (theme background)", "Av (temabakgrunn)"),
+                "green": L("Green (OK)", "Grønn (OK)"),
+                "yellow": L("Yellow / Amber (Warn)", "Gul / Rav (Advarsel)"),
+                "red": L("Red (Alert / Fault)", "Rød (Alarm / Feil)"),
+                "blue": L("Blue (Info / Cool)", "Blå (Info / Kjøling)"),
+            }.get(s_oth, s_oth)
+            pairs.extend([
+                ("st_green",  f"{L('Green (OK)    ', 'Grønn (OK)    ')}: {s_grn or ns}"),
+                ("st_yellow", f"{L('Yellow (Warn) ', 'Gul (Advarsel)')}: {s_yel or ns}"),
+                ("st_red",    f"{L('Red (Alert)   ', 'Rød (Alarm)   ')}: {s_red or ns}"),
+                ("st_blue",   f"{L('Blue (Info)   ', 'Blå (Info)    ')}: {s_blu or ns}"),
+                ("st_other",  f"{L('Other states  ', 'Alle andre    ')}: {oth_lbl} ▸"),
+            ])
+        elif t_mode == "band":
             ok_min, ok_max = tile.get("thresh_ok_min"), tile.get("thresh_ok_max")
             lo_al, hi_al = tile.get("thresh_low_alert"), tile.get("thresh_high_alert")
             bg_gr = bool(tile.get("thresh_band_green", True))
@@ -5396,10 +5934,11 @@ def wallboard_edit_thresholds_dialog(stdscr, tile, tile_idx):
             ])
 
         pairs.append(("clear", L("Clear all thresholds (disable)", "Nullstill alle grenseverdier (deaktiver)")))
-        pairs.append(("done", L("Done (back to tile)", "Ferdig (tilbake til rute)")))
+        pairs.append(("done", L("Done (back)", "Ferdig (tilbake)")))
         ids = [aid for aid, _ in pairs]
         init_i = ids.index(sel_a) if sel_a in ids else 0
-        ch = list_popup(stdscr, f"{L('Color Thresholds – Tile', 'Grenseverdier for farge – Rute')} [{tile_idx + 1}]", [lbl for _, lbl in pairs], initial_index=init_i, allow_lr=True)
+        dlg_title = title_override or f"{L('Color Thresholds – Tile', 'Grenseverdier for farge – Rute')} [{tile_idx + 1}]"
+        ch = list_popup(stdscr, dlg_title, [lbl for _, lbl in pairs], initial_index=init_i, allow_lr=True)
         lr_d = 0
         if isinstance(ch, tuple) and len(ch) == 2 and ch[0] in ("__LEFT__", "__RIGHT__"):
             lr_d = -1 if ch[0] == "__LEFT__" else 1
@@ -5411,7 +5950,8 @@ def wallboard_edit_thresholds_dialog(stdscr, tile, tile_idx):
         sel_a = act
         if act == "mode":
             if lr_d != 0:
-                tile["thresh_mode"] = "band" if t_mode == "upper" else "upper"
+                mi = thresh_modes.index(t_mode)
+                tile["thresh_mode"] = thresh_modes[(mi + lr_d) % len(thresh_modes)]
                 save_wallboards()
             else:
                 picked_m = pick_setting_option(
@@ -5420,11 +5960,60 @@ def wallboard_edit_thresholds_dialog(stdscr, tile, tile_idx):
                     [
                         ("upper", L("Upper load – e.g. Watts/Power (OK < Warn < Alert)", "Øvre grense – f.eks. Effekt/W (OK < Gul < Rød)")),
                         ("band", L("Normal band – e.g. Voltage 225–235V / Temp (Low ↔ OK ↔ High)", "Normalområde – f.eks. Spenning 225–235V / Temp (Lav ↔ OK ↔ Høy)")),
+                        ("state", L("Text / State rules – e.g. on; heating; unavailable (* wildcard)", "Tekst / Status-regler – f.eks. on; heating; unavailable (* wildcard)")),
                     ],
                     t_mode,
                 )
                 if picked_m:
                     tile["thresh_mode"] = picked_m
+                    save_wallboards()
+        elif act == "st_green" and lr_d == 0:
+            nv = input_popup(stdscr, L("Green States (OK)", "Grønne statuser (OK)"), L("Values separated by ; or , (e.g. on; ok; 1.00,1.00 – empty=off):", "Verdier skilt med ; eller , (f.eks. on; ok; 1.00,1.00 – tomt=av):"), initial_value=str(tile.get("thresh_state_green") or ""), max_len=120)
+            if nv is not None:
+                if nv.strip(): tile["thresh_state_green"] = nv.strip()
+                else: tile.pop("thresh_state_green", None)
+                save_wallboards()
+        elif act == "st_yellow" and lr_d == 0:
+            nv = input_popup(stdscr, L("Yellow States (Warn)", "Gule statuser (Advarsel)"), L("Values separated by ; or , (e.g. paused; heating; *warn* – empty=off):", "Verdier skilt med ; eller , (f.eks. paused; heating; *warn* – tomt=av):"), initial_value=str(tile.get("thresh_state_yellow") or ""), max_len=120)
+            if nv is not None:
+                if nv.strip(): tile["thresh_state_yellow"] = nv.strip()
+                else: tile.pop("thresh_state_yellow", None)
+                save_wallboards()
+        elif act == "st_red" and lr_d == 0:
+            nv = input_popup(stdscr, L("Red States (Alert / Fault)", "Røde statuser (Alarm / Feil)"), L("Values separated by ; or , (e.g. unavailable; unknown; error – empty=off):", "Verdier skilt med ; eller , (f.eks. unavailable; unknown; error – tomt=av):"), initial_value=str(tile.get("thresh_state_red") or ""), max_len=120)
+            if nv is not None:
+                if nv.strip(): tile["thresh_state_red"] = nv.strip()
+                else: tile.pop("thresh_state_red", None)
+                save_wallboards()
+        elif act == "st_blue" and lr_d == 0:
+            nv = input_popup(stdscr, L("Blue States (Info / Cool)", "Blå statuser (Info / Kjøling)"), L("Values separated by ; or , (e.g. cool; cooling; locked – empty=off):", "Verdier skilt med ; eller , (f.eks. cool; cooling; locked – tomt=av):"), initial_value=str(tile.get("thresh_state_blue") or ""), max_len=120)
+            if nv is not None:
+                if nv.strip(): tile["thresh_state_blue"] = nv.strip()
+                else: tile.pop("thresh_state_blue", None)
+                save_wallboards()
+        elif act == "st_other":
+            cur_o = str(tile.get("thresh_state_other") or "none").lower()
+            if cur_o not in other_opts:
+                cur_o = "none"
+            if lr_d != 0:
+                oi = other_opts.index(cur_o)
+                tile["thresh_state_other"] = other_opts[(oi + lr_d) % len(other_opts)]
+                save_wallboards()
+            else:
+                picked_o = pick_setting_option(
+                    stdscr,
+                    L("Fallback Color for Unmatched States", "Fallback-farge for øvrige statuser"),
+                    [
+                        ("none", L("Off (standard theme background)", "Av (standard temabakgrunn)")),
+                        ("green", L("Green (OK)", "Grønn (OK)")),
+                        ("yellow", L("Yellow / Amber (Warn)", "Gul / Rav (Advarsel)")),
+                        ("red", L("Red (Alert – great when only 1 state is OK)", "Rød (Alarm – supert når kun 1 verdi er OK)")),
+                        ("blue", L("Blue (Info)", "Blå (Info)")),
+                    ],
+                    cur_o,
+                )
+                if picked_o:
+                    tile["thresh_state_other"] = picked_o
                     save_wallboards()
         elif act == "warn" and lr_d == 0:
             ok, nv = _prompt_optional_float(stdscr, L("Warn Threshold (Yellow/Amber)", "Advarsel-grense (Gul/Rav)"), L("Numeric value (empty = remove):", "Tallverdi (tomt = fjern):"), tile.get("thresh_warn"))
@@ -5475,7 +6064,7 @@ def wallboard_edit_thresholds_dialog(stdscr, tile, tile_idx):
             tile["thresh_band_green"] = not bool(tile.get("thresh_band_green", True))
             save_wallboards()
         elif act == "clear" and lr_d == 0:
-            for k in ("thresh_warn", "thresh_alert", "thresh_green_min", "thresh_ok_min", "thresh_ok_max", "thresh_low_alert", "thresh_high_alert"):
+            for k in WALLBOARD_THRESH_KEYS:
                 tile.pop(k, None)
             tile["thresh_low_green"] = False
             tile["thresh_mode"] = "upper"
@@ -5520,29 +6109,7 @@ def wallboard_edit_tile_dialog(stdscr, board, tile_idx):
         cur_action = tile.get("action", "auto")
         cur_sbg = str(tile.get("status_bg") or "auto")
         sbg_lbl = {"auto": L("Follow board", "Følg board"), "on": L("On (status/dimmer/RGB)", "På (status/dimmer/RGB)"), "off": L("Off", "Av")}.get(cur_sbg, cur_sbg)
-        tm_v = str(tile.get("thresh_mode") or "upper").lower()
-        if tm_v == "band" and any(tile.get(k) is not None for k in ("thresh_ok_min", "thresh_ok_max", "thresh_low_alert", "thresh_high_alert")):
-            tp = []
-            omin, omax = tile.get("thresh_ok_min"), tile.get("thresh_ok_max")
-            if omin is not None or omax is not None:
-                tp.append(f"OK:{'' if omin is None else f'{omin:g}'}–{'' if omax is None else f'{omax:g}'}")
-            if tile.get("thresh_low_alert") is not None:
-                tp.append(f"<{tile['thresh_low_alert']:g}")
-            if tile.get("thresh_high_alert") is not None:
-                tp.append(f">{tile['thresh_high_alert']:g}")
-            thresh_lbl = f"{L('Band', 'Bånd')} ({', '.join(tp)})"
-        elif tile.get("thresh_warn") is not None or tile.get("thresh_alert") is not None or tile.get("thresh_low_green"):
-            tp = []
-            if tile.get("thresh_warn") is not None:
-                tp.append(f"{L('Warn', 'Gul')}≥{tile['thresh_warn']:g}")
-            if tile.get("thresh_alert") is not None:
-                tp.append(f"{L('Red', 'Rød')}≥{tile['thresh_alert']:g}")
-            if tile.get("thresh_low_green"):
-                gm = tile.get("thresh_green_min")
-                tp.append(f"{L('Green', 'Grønn')}≥{gm:g}" if gm is not None else L("Low=Green", "Lav=Grønn"))
-            thresh_lbl = ", ".join(tp)
-        else:
-            thresh_lbl = L("Off (optional)", "Av (valgfri)")
+        thresh_lbl = get_threshold_summary(tile)
 
         pairs = [
             ("mode", f"{L('Display type  ', 'Visningstype  ')}: {mode_labels.get(cur_mode, cur_mode)} ▸"),
@@ -5632,12 +6199,12 @@ def wallboard_edit_tile_dialog(stdscr, board, tile_idx):
                 tile["agg_op"] = new_op
                 save_wallboards()
         elif act == "multi_items" and lr_dir == 0:
-            wallboard_edit_multi_items_dialog(stdscr, tile, tile_idx)
+            wallboard_edit_multi_items_dialog(stdscr, tile, tile_idx, board=board)
         elif act == "action":
             if cur_mode == "multi":
-                avail_acts = ("auto", "popup", "entity", "toggle_all", "macro", "inspector", "none")
+                avail_acts = ("auto", "popup", "entity", "entity_toggle", "toggle_all", "macro", "inspector", "none")
             else:
-                avail_acts = ("auto", "popup", "toggle", "macro", "inspector", "none")
+                avail_acts = ("auto", "popup", "toggle", "entity", "entity_toggle", "macro", "inspector", "none")
             if lr_dir != 0:
                 ai = avail_acts.index(cur_action) if cur_action in avail_acts else 0
                 new_act = avail_acts[(ai + lr_dir) % len(avail_acts)]
@@ -5651,15 +6218,23 @@ def wallboard_edit_tile_dialog(stdscr, board, tile_idx):
                 )
             if new_act:
                 tile["action"] = new_act
-                if new_act == "entity" and lr_dir == 0:
-                    if ents:
-                        picked_e = list_popup(stdscr, L("Select target sub-entity", "Velg mål-underentitet"), list(ents))
-                        if picked_e:
-                            tile["action_entity"] = picked_e
+                if new_act in ("entity", "entity_toggle") and lr_dir == 0:
+                    picked_e = None
+                    if cur_mode == "multi" and ents:
+                        browse_lbl = L("Search all Home Assistant entities...", "Søk i alle Home Assistant-entiteter...")
+                        pick_src = list_popup(
+                            stdscr,
+                            L("Select target entity for action", "Velg mål-entitet for handling"),
+                            [browse_lbl] + list(ents),
+                        )
+                        if pick_src == browse_lbl:
+                            picked_e = pick_entity_popup(stdscr, L("Select target entity for action", "Velg mål-entitet for handling"))
+                        elif pick_src:
+                            picked_e = pick_src
                     else:
-                        picked_e = pick_entity_popup(stdscr, L("Select target entity for action", "Velg entitet for handling"))
-                        if picked_e:
-                            tile["action_entity"] = picked_e
+                        picked_e = pick_entity_popup(stdscr, L("Select target entity for action", "Velg mål-entitet for handling"))
+                    if picked_e:
+                        tile["action_entity"] = picked_e
                 elif new_act == "macro" and lr_dir == 0:
                     mnames = sorted(macros_data.keys())
                     if not mnames:
@@ -5735,12 +6310,13 @@ def wallboard_edit_tile_dialog(stdscr, board, tile_idx):
                 if tile.get("mode") in ("multi", "aggregate"):
                     lim = 12
                     if not any(x["entity_id"] == picked for x in items):
-                        items.append({"entity_id": picked, "label": "", "style": "compact"})
+                        items.append({"entity_id": picked, "label": "", "style": "compact", "status_bg": "auto"})
                         if len(items) > lim:
                             items[:] = items[:lim]
+                        tile["items"] = items
                         sync_tile_entities(tile)
                 else:
-                    tile["items"] = [{"entity_id": picked, "label": "", "style": "compact"}]
+                    tile["items"] = [{"entity_id": picked, "label": "", "style": "compact", "status_bg": "auto"}]
                     sync_tile_entities(tile)
                     if picked.startswith("todo."):
                         tile["mode"] = "todo"
@@ -5958,16 +6534,20 @@ def get_tile_extra_meta(entity):
 
 
 def draw_wallboard_multi_items(stdscr, board, tile, y1, x1, y2, x2, inner_w, is_sel=False):
-    """Tegner underentiteter i en Multi-entitet-rute med individuell stil (compact/big/sparkline/bar/badge) og valgfri status-bakgrunn."""
+    """Tegner underentiteter i en Multi-entitet-rute med individuell stil (compact/banner/big/chart/sparkline/bar/badge),
+    valgfri status-bakgrunn, egne grenseverdier, skjul navn og skillelinjer."""
     items = normalize_tile_items(tile)
     row_y = y1 + 1
     max_y = y2
     box_w = max(1, (x2 - x1) - 1)
-    for it in items:
+    n_items = len(items)
+    for item_idx, it in enumerate(items):
         if row_y >= max_y:
             break
         eid = it["entity_id"]
         style = it.get("style", "compact")
+        show_lbl = bool(it.get("show_label", True))
+        want_div = bool(it.get("divider", False)) and (item_idx < n_items - 1)
         with entities_lock:
             ent = entity_by_id.get(eid)
         if not ent:
@@ -5975,7 +6555,11 @@ def draw_wallboard_multi_items(stdscr, board, tile, y1, x1, y2, x2, inner_w, is_
             row_y += 1
             continue
 
-        tint = get_entity_status_bg(ent) if resolve_tile_status_bg_enabled(board, tile, item=it) else None
+        tint = get_numeric_threshold_bg(ent.get("state"), it)
+        use_dim_ent = None
+        if tint is None and resolve_tile_status_bg_enabled(board, tile, item=it):
+            tint = get_entity_status_bg(ent)
+            use_dim_ent = ent
         bg_style = board.get("status_bg_style", "fade") if board else "fade"
         t_attr = get_tint_color_pair(tint[1], tint[0]) if (tint and bg_style == "solid") else None
 
@@ -5991,7 +6575,7 @@ def draw_wallboard_multi_items(stdscr, board, tile, y1, x1, y2, x2, inner_w, is_
                 for rr in range(start_r, min(max_y, start_r + count)):
                     safe_addstr(stdscr, rr, x1 + 1, "▌", b_attr)
             else:
-                f_ch, f_col = _resolve_fade_char_and_color(tint[0], entity=ent)
+                f_ch, f_col = _resolve_fade_char_and_color(tint[0], entity=use_dim_ent)
                 f_attr = get_tint_color_pair(f_col, applied_theme_bg)
                 f_line = f_ch * box_w
                 for rr in range(start_r, min(max_y, start_r + count)):
@@ -5999,6 +6583,7 @@ def draw_wallboard_multi_items(stdscr, board, tile, y1, x1, y2, x2, inner_w, is_
 
         attrs = ent.get("attributes", {})
         st = str(ent.get("state", ""))
+        st_l = st.strip().lower()
         fn = it.get("label") or str(attrs.get("friendly_name", eid))
         if eid.startswith("media_player."):
             m_inf = get_media_player_live_info(ent)
@@ -6009,27 +6594,105 @@ def draw_wallboard_multi_items(stdscr, board, tile, y1, x1, y2, x2, inner_w, is_
         val_txt = f"{live_s}{u}"
         rem_h = max_y - row_y
 
-        if style == "big":
+        if style == "banner":
+            # Stor status-blokk (2 linjer m/ statusbakgrunn, eller 1 linje hvis trangt)
+            if st_l in ("playing", "active"):
+                ico = "▶"
+            elif st_l in ("paused", "buffering"):
+                ico = "‖"
+            elif st_l in ("on", "open", "opening", "home", "heating", "heat", "cooling", "cool", "cleaning", "locked"):
+                ico = "●"
+            elif st_l in ("unavailable", "unknown", "error", "problem", "alarm", "triggered"):
+                ico = "!"
+            else:
+                ico = "○"
+            b_attr = (t_attr if t_attr is not None else get_state_color(st)) | curses.A_BOLD
+            disp_st = f"{ico} {val_txt.upper()}"
+            if rem_h >= 2:
+                _fill_rows(row_y, 2)
+                if show_lbl:
+                    lbl_attr = t_attr if t_attr is not None else curses.color_pair(7)
+                    safe_addstr(stdscr, row_y, x1 + 2, fn[:inner_w], lbl_attr)
+                    cx = x1 + 2 + max(0, (inner_w - len(disp_st)) // 2)
+                    safe_addstr(stdscr, row_y + 1, cx, disp_st[:inner_w], b_attr)
+                else:
+                    cx = x1 + 2 + max(0, (inner_w - len(disp_st)) // 2)
+                    safe_addstr(stdscr, row_y, cx, disp_st[:inner_w], b_attr)
+                row_y += 2
+            else:
+                _fill_rows(row_y, 1)
+                txt_b = f"{fn[:max(4, inner_w - len(disp_st) - 2)]}  {disp_st}" if show_lbl else disp_st
+                cx = x1 + 2 + (0 if show_lbl else max(0, (inner_w - len(txt_b)) // 2))
+                safe_addstr(stdscr, row_y, cx, txt_b[:inner_w], b_attr)
+                row_y += 1
+
+        elif style == "big":
             st_attr = (t_attr if t_attr is not None else (curses.color_pair(5) if not is_sel else curses.color_pair(3))) | curses.A_BOLD
-            if rem_h >= 4:
+            big_rows = render_big_ascii(val_txt, max_width=inner_w)
+            has_big = any(big_rows)
+            if has_big and show_lbl and rem_h >= 4:
                 _fill_rows(row_y, 4)
                 safe_addstr(stdscr, row_y, x1 + 2, fn[:inner_w], t_attr if t_attr is not None else curses.color_pair(7))
                 row_y += 1
-                rem_h -= 1
-            if rem_h >= 3:
-                big_rows = render_big_ascii(val_txt, max_width=inner_w)
-                if any(big_rows):
-                    _fill_rows(row_y, 3)
-                    for bi, bline in enumerate(big_rows):
-                        if row_y + bi < max_y:
-                            cx = x1 + 2 + max(0, (inner_w - len(bline)) // 2)
-                            safe_addstr(stdscr, row_y + bi, cx, bline[:inner_w], st_attr)
-                    row_y += 3
-                    continue
-            _fill_rows(row_y, 1)
-            line = f"{fn[:max(4, inner_w - len(val_txt) - 2)]}  {val_txt}"
-            safe_addstr(stdscr, row_y, x1 + 2, line[:inner_w], (t_attr if t_attr is not None else get_state_color(st)) | curses.A_BOLD)
-            row_y += 1
+                for bi, bline in enumerate(big_rows):
+                    if row_y + bi < max_y:
+                        cx = x1 + 2 + max(0, (inner_w - len(bline)) // 2)
+                        safe_addstr(stdscr, row_y + bi, cx, bline[:inner_w], st_attr)
+                row_y += 3
+            elif has_big and rem_h >= 3:
+                _fill_rows(row_y, 3)
+                for bi, bline in enumerate(big_rows):
+                    if row_y + bi < max_y:
+                        cx = x1 + 2 + max(0, (inner_w - len(bline)) // 2)
+                        safe_addstr(stdscr, row_y + bi, cx, bline[:inner_w], st_attr)
+                row_y += 3
+            else:
+                _fill_rows(row_y, 1)
+                line = f"{fn[:max(4, inner_w - len(val_txt) - 2)]}  {val_txt}" if show_lbl else val_txt
+                cx = x1 + 2 + (0 if show_lbl else max(0, (inner_w - len(line)) // 2))
+                safe_addstr(stdscr, row_y, cx, line[:inner_w], (t_attr if t_attr is not None else get_state_color(st)) | curses.A_BOLD)
+                row_y += 1
+
+        elif style == "chart":
+            # Full bredde-graf (2–3 linjer: [navn+verdi], fullbredde 24t-sparkline, Min/Maks)
+            pts, _ = ha_get_history(eid, hours=24)
+            nums = []
+            for _, sv in pts:
+                try:
+                    nums.append(float(sv))
+                except (ValueError, TypeError):
+                    pass
+            hu = "t" if is_no() else "h"
+            mx_w = L("Max", "Maks")
+            sp_full = build_sparkline(nums, inner_w) if len(nums) >= 2 else L("(loading 24h history...)", "(henter 24t-historikk...)")
+            if len(nums) >= 2:
+                mm_line = f"Min:{min(nums):g} {mx_w}:{max(nums):g}{u} (24{hu})"
+            else:
+                mm_line = f"{val_txt} (24{hu})"
+            ch_attr = (t_attr if t_attr is not None else curses.color_pair(5)) | curses.A_BOLD
+            sub_attr = t_attr if t_attr is not None else curses.color_pair(7)
+            if show_lbl and rem_h >= 3:
+                _fill_rows(row_y, 3)
+                head = fn[: max(4, inner_w - len(val_txt) - 1)].ljust(max(1, inner_w - len(val_txt))) + val_txt
+                safe_addstr(stdscr, row_y, x1 + 2, head[:inner_w], ch_attr)
+                safe_addstr(stdscr, row_y + 1, x1 + 2, sp_full[:inner_w], ch_attr)
+                safe_addstr(stdscr, row_y + 2, x1 + 2, mm_line[:inner_w], sub_attr)
+                row_y += 3
+            elif rem_h >= 2:
+                _fill_rows(row_y, 2)
+                safe_addstr(stdscr, row_y, x1 + 2, sp_full[:inner_w], ch_attr)
+                bot_l = f"{val_txt} │ {mm_line}" if (not show_lbl and len(nums) >= 2 and len(val_txt) + len(mm_line) + 3 <= inner_w) else mm_line
+                safe_addstr(stdscr, row_y + 1, x1 + 2, bot_l[:inner_w], sub_attr)
+                row_y += 2
+            else:
+                _fill_rows(row_y, 1)
+                sp_w = max(5, min(14, inner_w // 3))
+                sp = build_sparkline(nums, sp_w) if len(nums) >= 2 else "·" * min(5, sp_w)
+                right = f"{val_txt} {sp}"
+                ln = (fn[: max(4, inner_w - len(right) - 1)].ljust(max(1, inner_w - len(right))) + right) if show_lbl else right
+                safe_addstr(stdscr, row_y, x1 + 2, ln[:inner_w], ch_attr)
+                row_y += 1
+
         elif style == "sparkline":
             _fill_rows(row_y, 1)
             pts, _ = ha_get_history(eid, hours=24)
@@ -6039,12 +6702,13 @@ def draw_wallboard_multi_items(stdscr, board, tile, y1, x1, y2, x2, inner_w, is_
                     nums.append(float(sv))
                 except (ValueError, TypeError):
                     pass
-            sp_w = max(5, min(14, inner_w // 3))
+            sp_w = max(5, min(14, inner_w // 3)) if show_lbl else max(6, inner_w - len(val_txt) - 2)
             sp = build_sparkline(nums, sp_w) if len(nums) >= 2 else "·" * min(5, sp_w)
             right = f"{val_txt} {sp}"
-            ln = fn[: max(4, inner_w - len(right) - 1)].ljust(max(1, inner_w - len(right))) + right
+            ln = (fn[: max(4, inner_w - len(right) - 1)].ljust(max(1, inner_w - len(right))) + right) if show_lbl else right
             safe_addstr(stdscr, row_y, x1 + 2, ln[:inner_w], (t_attr if t_attr is not None else curses.color_pair(5)) | curses.A_BOLD)
             row_y += 1
+
         elif style == "bar":
             _fill_rows(row_y, 1)
             frac = None
@@ -6061,28 +6725,38 @@ def draw_wallboard_multi_items(stdscr, board, tile, y1, x1, y2, x2, inner_w, is_
                 except (ValueError, TypeError):
                     pass
             row_attr = t_attr if t_attr is not None else get_state_color(st)
-            if frac is not None and inner_w >= 14:
-                bar_w = max(4, min(10, inner_w - len(pct_txt) - 9))
+            if frac is not None and inner_w >= 12:
+                bar_w = max(4, min(10, inner_w - len(pct_txt) - 9)) if show_lbl else max(4, inner_w - len(pct_txt) - 3)
                 right = f"{format_retro_bar(frac, bar_w)} {pct_txt}"
-                ln = fn[: max(4, inner_w - len(right) - 1)].ljust(max(1, inner_w - len(right))) + right
+                ln = (fn[: max(4, inner_w - len(right) - 1)].ljust(max(1, inner_w - len(right))) + right) if show_lbl else right
                 safe_addstr(stdscr, row_y, x1 + 2, ln[:inner_w], row_attr)
             else:
                 st_s = f"[{val_txt}]"
-                ln = fn[: max(4, inner_w - len(st_s) - 1)].ljust(max(1, inner_w - len(st_s))) + st_s
+                ln = (fn[: max(4, inner_w - len(st_s) - 1)].ljust(max(1, inner_w - len(st_s))) + st_s) if show_lbl else st_s
                 safe_addstr(stdscr, row_y, x1 + 2, ln[:inner_w], row_attr)
             row_y += 1
+
         elif style == "badge":
             _fill_rows(row_y, 1)
             badge = f" {val_txt.upper()} "
-            lbl_w = max(4, inner_w - len(badge) - 1)
-            safe_addstr(stdscr, row_y, x1 + 2, fn[:lbl_w].ljust(lbl_w), t_attr if t_attr is not None else curses.color_pair(1))
-            safe_addstr(stdscr, row_y, x1 + 2 + lbl_w + 1, badge[: max(1, inner_w - lbl_w - 1)], (t_attr if t_attr is not None else get_state_color(st)) | curses.A_REVERSE | curses.A_BOLD)
+            if show_lbl:
+                lbl_w = max(4, inner_w - len(badge) - 1)
+                safe_addstr(stdscr, row_y, x1 + 2, fn[:lbl_w].ljust(lbl_w), t_attr if t_attr is not None else curses.color_pair(1))
+                safe_addstr(stdscr, row_y, x1 + 2 + lbl_w + 1, badge[: max(1, inner_w - lbl_w - 1)], (t_attr if t_attr is not None else get_state_color(st)) | curses.A_REVERSE | curses.A_BOLD)
+            else:
+                cx = x1 + 2 + max(0, (inner_w - len(badge)) // 2)
+                safe_addstr(stdscr, row_y, cx, badge[:inner_w], (t_attr if t_attr is not None else get_state_color(st)) | curses.A_REVERSE | curses.A_BOLD)
             row_y += 1
+
         else:
             _fill_rows(row_y, 1)
             st_s = f"[{val_txt}]"
-            ln = fn[: max(4, inner_w - len(st_s) - 1)].ljust(max(1, inner_w - len(st_s))) + st_s
+            ln = (fn[: max(4, inner_w - len(st_s) - 1)].ljust(max(1, inner_w - len(st_s))) + st_s) if show_lbl else st_s
             safe_addstr(stdscr, row_y, x1 + 2, ln[:inner_w], t_attr if t_attr is not None else get_state_color(st))
+            row_y += 1
+
+        if want_div and row_y < max_y:
+            safe_addstr(stdscr, row_y, x1 + 2, "─" * inner_w, curses.color_pair(1) | curses.A_DIM)
             row_y += 1
 
 
@@ -6661,8 +7335,9 @@ def execute_wallboard_tile_action(stdscr, state, board, tile_idx, trigger="enter
         resolved = [entity_by_id[it["entity_id"]] for it in items if it["entity_id"] in entity_by_id]
     primary = resolved[0] if resolved else None
 
-    # Tom rute (uten makro) -> åpne redigering på Enter/klikk
-    if t_mode != "macro" and not items and tile.get("action", "auto") != "macro":
+    # Tom rute (uten makro eller ekstern mål-entitet) -> åpne redigering på Enter/klikk
+    has_ext_target = tile.get("action") in ("entity", "entity_toggle") and bool(tile.get("action_entity"))
+    if t_mode != "macro" and not items and tile.get("action", "auto") != "macro" and not has_ext_target:
         if trigger in ("enter", "click"):
             wallboard_edit_tile_dialog(stdscr, board, tile_idx)
         return
@@ -6675,7 +7350,7 @@ def execute_wallboard_tile_action(stdscr, state, board, tile_idx, trigger="enter
             eff = "macro"
         elif raw_act == "toggle_all":
             eff = "toggle_all"
-        elif raw_act == "entity":
+        elif raw_act in ("entity", "entity_toggle"):
             eff = "toggle_entity"
         elif raw_act == "none":
             eff = "none"
@@ -6686,7 +7361,7 @@ def execute_wallboard_tile_action(stdscr, state, board, tile_idx, trigger="enter
             eff = "macro"
         elif raw_act in ("toggle_all", "inspector", "none"):
             eff = raw_act
-        elif raw_act == "entity":
+        elif raw_act in ("entity", "entity_toggle"):
             eff = "toggle_entity"
         elif raw_act == "popup":
             eff = "popup"
@@ -6696,6 +7371,10 @@ def execute_wallboard_tile_action(stdscr, state, board, tile_idx, trigger="enter
         # Enter eller klikk/touch
         if t_mode == "macro" or raw_act == "macro":
             eff = "macro"
+        elif raw_act == "entity":
+            eff = "entity_popup"
+        elif raw_act == "entity_toggle":
+            eff = "toggle_entity"
         elif raw_act == "auto":
             eff = board.get("click_mode", "popup")
         else:
@@ -6734,14 +7413,14 @@ def execute_wallboard_tile_action(stdscr, state, board, tile_idx, trigger="enter
         )
         return
 
-    if eff in ("entity", "toggle_entity"):
+    if eff in ("entity", "entity_popup", "toggle_entity"):
         target_eid = tile.get("action_entity") or (primary["entity_id"] if primary else "")
         with entities_lock:
             target = entity_by_id.get(target_eid)
         if not target:
             state["tso_last_msg"] = L("Target entity not found", "Fant ikke mål-entitet")
             return
-        if eff == "toggle_entity" or board.get("click_mode", "popup") == "toggle":
+        if eff == "toggle_entity":
             ha_toggle(target)
             ha_get_single_state(target["entity_id"])
             state["tso_last_msg"] = f"Toggled {target['entity_id']}" if not is_read_only() else L("LOCKED (Read-Only)", "LÅST (Read-Only)")
@@ -9672,6 +10351,7 @@ def get_tso_command_meta():
         ("lang",    L("Switch UI language (en / no)", "Bytt grensesnittspråk (en / no)"), True),
         ("tmpl",    L("Evaluate Jinja2 template against HA", "Evaluer Jinja2-mal direkte mot HA"), True),
         ("check",   L("Run Home Assistant check_config validation", "Kjør Home Assistant check_config-validering"), False),
+        ("update",  L("Check GitHub Releases for Retro-UI updates", "Sjekk GitHub Releases for Retro-UI-oppdateringer"), False),
         ("reload",  L("Reload HA component (automations/scripts/scenes/templates/core)", "Reload HA-komponent (automations/scripts/scenes/templates/core)"), True),
         ("export",  L("Export entity to JSON file", "Eksporter valgt entitet til JSON-fil"), True),
         ("events",  L("Open Live WebSocket Event Monitor", "Åpne Live WebSocket Event-monitor"), False),
@@ -10817,7 +11497,7 @@ def execute_tso_command(stdscr, cmd_line, state, _macro_depth=0):
             f"macro add/del/list | :<name>     : {L('Create & run custom multi-command macros', 'Lag og kjør egne flertrinns-makroer')}",
             f"watch <id>  |  unwatch <id|all>  : {L('Monitor entity in live Watch bar', 'Overvåk entitet i live Watch-stripe')}",
             f"theme <name>  |  profile <name>  : {L('Switch theme or HA profile', 'Bytt tema eller HA-profil')}",
-            f"lang <en|no>  |  check           : {L('Switch language / Run HA config validation', 'Bytt språk / Kjør HA konfig-validering')}",
+            f"lang <en|no>  |  check  |  update: {L('Switch language / HA config check / GitHub update', 'Bytt språk / HA konfig-sjekk / GitHub-oppdatering')}",
             f"page <console|inspector|sysmon|wallboard|todo> : {L('Switch active page', 'Bytt aktiv side')}",
             f"tmpl <jinja2>                    : {L('Evaluate Jinja2 template directly', 'Evaluer Jinja2-mal direkte')}",
             f"events  |  errlog  |  refresh    : {L('Open Event Monitor / Error Log / Refresh', 'Åpne Event-monitor / Error Log / Oppdater')}",
@@ -10835,6 +11515,18 @@ def execute_tso_command(stdscr, cmd_line, state, _macro_depth=0):
         ok, msg = ha_check_config()
         add_log_entry("DU", f"[TSO] check_config: {msg}")
         return ok, msg
+
+    if cmd == "update":
+        if stdscr is None:
+            info = check_github_updates(force=True, timeout=5)
+            if info.get("error"):
+                return False, L(f"Update check failed: {info['error']}", f"Oppdateringssjekk feilet: {info['error']}")
+            v = info.get("latest_version") or APP_VERSION
+            if info.get("available"):
+                return True, L(f"Update available: v{v} (current v{APP_VERSION})", f"Oppdatering tilgjengelig: v{v} (nå v{APP_VERSION})")
+            return True, L(f"Up to date (v{APP_VERSION})", f"Du har siste versjon (v{APP_VERSION})")
+        msg = check_updates_popup(stdscr, force_check=True)
+        return True, msg
 
     if cmd in ("readonly", "ro"):
         sub = args[0].lower() if args else "toggle"
@@ -12469,6 +13161,153 @@ def draw_help_popup(stdscr):
         stdscr.timeout(UI_REFRESH_MS)
 
 
+def _show_progress_banner(stdscr, title, message):
+    """Viser en rask, enkel fremdriftsboks under nettverkskall (f.eks. GitHub-sjekk / nedlasting)."""
+    if stdscr is None:
+        return
+    try:
+        h, w = stdscr.getmaxyx()
+        redraw_background()
+        bw = max(44, min(w - 6, max(len(title), len(message)) + 8))
+        bh = 5
+        bx = max(0, (w - bw) // 2)
+        by = max(0, (h - bh) // 2)
+        draw_popup_frame(stdscr, by, bx, bh, bw, title)
+        safe_addstr(stdscr, by + 2, bx + 3, message[: bw - 6], curses.color_pair(2) | curses.A_BOLD)
+        stdscr.refresh()
+    except curses.error:
+        pass
+
+
+def check_updates_popup(stdscr, force_check=False):
+    """Viser GitHub-oppdateringsstatus, endringslogg og valg for å åpne nettleser eller laste ned installer."""
+    with update_lock:
+        need_fetch = force_check or (not update_state.get("checked")) or (
+            update_state.get("available") and not update_state.get("body") and not update_state.get("assets")
+        )
+    if need_fetch:
+        _show_progress_banner(
+            stdscr,
+            L("Checking for Updates", "Sjekker etter oppdateringer"),
+            L("Contacting GitHub Releases...", "Kontakter GitHub Releases..."),
+        )
+        info = check_github_updates(force=True, timeout=6)
+    else:
+        with update_lock:
+            info = dict(update_state)
+
+    status_msg = ""
+    sel_act = "open"
+    while True:
+        ver = str(info.get("latest_version") or APP_VERSION).lstrip("vV")
+        avail = bool(info.get("available") and is_version_newer(ver, APP_VERSION))
+        pub = info.get("published_at") or ""
+        err = info.get("error") or ""
+        rel_url = info.get("release_url") or GITHUB_RELEASES_URL
+        body = (info.get("body") or "").strip()
+        asset = select_platform_release_asset(info.get("assets") or [])
+        ignored_v = str(config.get("ignored_update_version") or "").strip().lstrip("vV")
+        is_ignored = bool(avail and ignored_v and parse_semver(ignored_v) == parse_semver(ver))
+        auto_on = bool(config.get("check_updates", True))
+
+        pairs = []
+        if err:
+            pairs.append(("info_err", f"! {L('Check failed', 'Sjekk feilet')}: {err[:56]}"))
+        elif avail:
+            pub_s = f" ({pub})" if pub else ""
+            pairs.append(("info_st", f"★ {L('NEW VERSION', 'NY VERSJON')}: v{ver}{pub_s}  │  {L('Installed', 'Installert')}: v{APP_VERSION}"))
+        else:
+            pairs.append(("info_st", f"✓ {L('Up to date!', 'Du har siste versjon!')}  (v{APP_VERSION} / GitHub: v{ver})"))
+
+        if status_msg:
+            pairs.append(("info_msg", f"→ {status_msg[:68]}"))
+
+        if body:
+            first_ln = next((ln.strip() for ln in body.splitlines() if ln.strip()), "")
+            if first_ln:
+                pairs.append(("notes", f"{L('View Release Notes', 'Vis endringslogg  ')}: {first_ln[:42]} ▸"))
+            else:
+                pairs.append(("notes", L("View Release Notes ▸", "Vis endringslogg ▸")))
+
+        pairs.append(("open", L("Open GitHub Releases in browser", "Åpne GitHub Releases i nettleser")))
+        if asset:
+            sz_mb = (asset.get("size") or 0) / (1024 * 1024)
+            sz_s = f" ({sz_mb:.1f} MB)" if sz_mb > 0.05 else ""
+            pairs.append(("download", f"{L('Download installer to ~/Downloads/', 'Last ned installer til ~/Downloads/')}: {asset['name']}{sz_s}"))
+        if avail:
+            if is_ignored:
+                pairs.append(("unignore", L(f"Stop ignoring v{ver}", f"Slutt å ignorere v{ver}")))
+            else:
+                pairs.append(("ignore", L(f"Ignore v{ver} (hide header badge until next release)", f"Ignorer v{ver} (skjul varsel til neste versjon)")))
+        pairs.append(("recheck", L("Check GitHub again now", "Sjekk GitHub på nytt nå")))
+        pairs.append(("toggle_auto", f"{L('Auto-check on startup', 'Auto-sjekk ved oppstart')}: {L('On', 'På') if auto_on else L('Off', 'Av')}"))
+        if is_running_from_git_repo():
+            pairs.append(("info_git", L("Tip: Running from git repo – update via: git pull", "Tips: Kjører fra git-repo – oppdater med: git pull")))
+        pairs.append(("close", L("Close", "Lukk")))
+
+        ids = [aid for aid, _ in pairs]
+        init_idx = ids.index(sel_act) if sel_act in ids else (1 if len(ids) > 1 else 0)
+        ch = list_popup(
+            stdscr,
+            f"{L('Software Update – Retro TUI', 'Programvareoppdatering – Retro TUI')} (v{APP_VERSION})",
+            [lbl for _, lbl in pairs],
+            initial_index=init_idx,
+        )
+        act = dict((lbl, aid) for aid, lbl in pairs).get(ch)
+        if not act or act == "close":
+            return status_msg or (L(f"Update v{ver} available", f"Oppdatering v{ver} tilgjengelig") if avail else L(f"Up to date (v{APP_VERSION})", f"Oppdatert (v{APP_VERSION})"))
+        sel_act = act
+
+        if act == "open":
+            try:
+                webbrowser.open(rel_url)
+                status_msg = L(f"Opened {rel_url} in browser.", f"Åpnet {rel_url} i nettleser.")
+            except Exception as e:
+                status_msg = L(f"Could not open browser: {e}", f"Kunne ikke åpne nettleser: {e}")
+        elif act == "download" and asset:
+            _show_progress_banner(
+                stdscr,
+                L("Downloading Update", "Laster ned oppdatering"),
+                L(f"Downloading {asset['name']} to ~/Downloads/...", f"Laster ned {asset['name']} til ~/Downloads/..."),
+            )
+            _, status_msg = download_release_asset_to_downloads(asset)
+        elif act == "notes" and body:
+            note_lines = []
+            for ln in body.splitlines():
+                if not ln.strip():
+                    note_lines.append("")
+                else:
+                    note_lines.extend(wrap(ln, width=72))
+            list_popup(
+                stdscr,
+                f"{L('Release Notes', 'Endringslogg')} – {info.get('release_name') or ('v' + ver)}",
+                note_lines or [L("(empty)", "(tom)")],
+            )
+        elif act == "ignore":
+            config["ignored_update_version"] = ver
+            save_config()
+            status_msg = L(f"Ignored v{ver} (will notify on next release).", f"Ignorerte v{ver} (varsler igjen ved neste versjon).")
+        elif act == "unignore":
+            config["ignored_update_version"] = ""
+            save_config()
+            status_msg = L(f"Restored update notification for v{ver}.", f"Gjenopprettet oppdateringsvarsel for v{ver}.")
+        elif act == "recheck":
+            _show_progress_banner(
+                stdscr,
+                L("Checking for Updates", "Sjekker etter oppdateringer"),
+                L("Contacting GitHub Releases...", "Kontakter GitHub Releases..."),
+            )
+            info = check_github_updates(force=True, timeout=6)
+            status_msg = L("Checked GitHub Releases.", "Sjekket GitHub Releases.")
+        elif act == "toggle_auto":
+            config["check_updates"] = not auto_on
+            save_config()
+            status_msg = L(
+                f"Auto update check: {'ON' if config['check_updates'] else 'OFF'}",
+                f"Automatisk oppdateringssjekk: {'PÅ' if config['check_updates'] else 'AV'}",
+            )
+
+
 # =========================
 # LISTE-POPUP & NEDTREKKSMENY
 # =========================
@@ -13473,17 +14312,23 @@ def handle_top_menu_action(stdscr, active_menu_index, state, current_entity=None
             state["insp_search_active"] = False
             return active_menu_index
 
-        if mkey == "help":
-            draw_help_popup(stdscr)
-            state["active_panel"] = state["prev_panel"]
-            return active_menu_index
-
         on_highlight = None
         init_idx = 0
         orig_theme = config["theme"]
         action_pairs = []  # [(action_id, label)]
 
-        if mkey == "domains":
+        if mkey == "help":
+            upd_b = get_visible_update_badge()
+            upd_lbl = (
+                f"{L('Check for Updates', 'Sjekk etter oppdateringer')} [★ v{upd_b}!]"
+                if upd_b
+                else f"{L('Check for Updates (GitHub)', 'Sjekk etter oppdateringer (GitHub)')} (v{APP_VERSION})"
+            )
+            action_pairs = [
+                ("help_keys", L("Hotkeys & Manual (?)", "Hurtigtaster & Hjelp (?)")),
+                ("check_updates", upd_lbl),
+            ]
+        elif mkey == "domains":
             dom_src = get_all_discovered_domains() if config.get("all_domains") else DOMAINS
             action_pairs = [(d, f"{d} ({count_entities_in_domain(None, d)})") for d in (dom_src or DOMAINS)]
         elif mkey == "tools":
@@ -13545,6 +14390,7 @@ def handle_top_menu_action(stdscr, active_menu_index, state, current_entity=None
                 else L("Set Read-Only PIN", "Sett Read-Only PIN-kode")
             )
             cfg_path_disp = config.get("ha_config_path") or L("(not set)", "(ikke satt)")
+            upd_auto_lbl = L("On", "På") if config.get("check_updates", True) else L("Off", "Av")
             action_pairs = [
                 ("language", f"{L('Language / Språk', 'Språk / Language')}: {get_language_display_name()}"),
                 ("readonly", ro_item),
@@ -13554,6 +14400,7 @@ def handle_top_menu_action(stdscr, active_menu_index, state, current_entity=None
                 ("yaml_path", f"{L('HA /config YAML path (XREF)', 'HA /config YAML-sti (XREF)')}: {cfg_path_disp[:24]}"),
                 ("wallboards", L("Manage Wallboards (b)", "Administrer Wallboards (b)")),
                 ("title", L("Edit title (t)", "Endre tittel (t)")),
+                ("auto_updates", f"{L('Check updates on startup', 'Oppdateringssjekk ved start')}: {upd_auto_lbl}"),
                 ("save", L("Save config now", "Lagre konfig nå")),
                 ("quit", L("Quit (q)", "Avslutt (q)")),
             ]
@@ -13829,6 +14676,14 @@ def handle_top_menu_action(stdscr, active_menu_index, state, current_entity=None
                 save_config()
             state["active_panel"] = state["prev_panel"]
 
+        elif mkey == "help":
+            if act == "help_keys":
+                draw_help_popup(stdscr)
+            elif act == "check_updates":
+                msg = check_updates_popup(stdscr, force_check=True)
+                state["insp_feedback"], state["tso_last_msg"] = msg, msg
+            state["active_panel"] = state["prev_panel"]
+
         elif mkey == "setup":
             if act == "language":
                 if language_setup_menu(stdscr, startup=False):
@@ -13862,6 +14717,14 @@ def handle_top_menu_action(stdscr, active_menu_index, state, current_entity=None
                     state["insp_feedback"], state["tso_last_msg"] = msg, msg
             elif act == "title":
                 title_prompt(stdscr)
+            elif act == "auto_updates":
+                config["check_updates"] = not bool(config.get("check_updates", True))
+                save_config()
+                msg = L(
+                    f"Startup update check: {'ON' if config['check_updates'] else 'OFF'}",
+                    f"Oppdateringssjekk ved start: {'PÅ' if config['check_updates'] else 'AV'}",
+                )
+                state["insp_feedback"], state["tso_last_msg"] = msg, msg
             elif act == "save":
                 if save_config():
                     add_log_entry("DU", L(f"Saved config to {CONFIG_PATH}", f"Lagret konfig til {CONFIG_PATH}"))
@@ -13875,7 +14738,7 @@ def handle_top_menu_action(stdscr, active_menu_index, state, current_entity=None
 # =========================
 # MAIN-LOOP
 # =========================
-def main(stdscr, force_setup=False, start_page_override=None, cli_profile=None, force_readonly=False, cli_lang=None):
+def main(stdscr, force_setup=False, start_page_override=None, cli_profile=None, force_readonly=False, cli_lang=None, no_update_check=False):
     global watch_pending_beep, _SCREEN_REDRAW_CB, _FORCE_FULL_REPAINT
     curses.curs_set(0)
     curses.start_color()
@@ -13949,6 +14812,8 @@ def main(stdscr, force_setup=False, start_page_override=None, cli_profile=None, 
 
     if has_valid_credentials():
         start_or_restart_websocket()
+
+    start_background_update_check(disabled_by_cli=no_update_check)
 
     if start_page_override in ALL_PAGES:
         initial_page = start_page_override
@@ -14083,6 +14948,28 @@ def main(stdscr, force_setup=False, start_page_override=None, cli_profile=None, 
                 except curses.error:
                     pass
 
+            # Engangs-statusmelding ved oppstart når bakgrunnssjekken finner ny GitHub-versjon
+            upd_notify_ver = ""
+            with update_lock:
+                if update_state.get("pending_notify") and not update_state.get("notified_once"):
+                    update_state["pending_notify"] = False
+                    update_state["notified_once"] = True
+                    upd_notify_ver = str(update_state.get("latest_version") or "").lstrip("vV")
+            if upd_notify_ver and is_version_newer(upd_notify_ver, APP_VERSION):
+                umsg = L(
+                    f"Update v{upd_notify_ver} available! Click [UPD] or run :update",
+                    f"Oppdatering v{upd_notify_ver} tilgjengelig! Klikk [UPD] eller :update",
+                )
+                add_log_entry("SYS", umsg)
+                if not state.get("tso_last_msg"):
+                    state["tso_last_msg"] = umsg
+                if not state.get("insp_feedback"):
+                    state["insp_feedback"] = umsg
+                if not state.get("sysmon_feedback"):
+                    state["sysmon_feedback"] = umsg
+                if not state.get("todo_feedback"):
+                    state["todo_feedback"] = umsg
+
             current_entities = []
             current_entity = None
             max_details_scroll = 0
@@ -14207,8 +15094,13 @@ def main(stdscr, force_setup=False, start_page_override=None, cli_profile=None, 
                         if hit_m:
                             continue
 
-                    # 2) Globale registrerte hitboxes (Wallboard ruter/faner/knapper, bunnlinje, Konsoll-knapper, To-Do, SysMon)
+                    # 2) Globale registrerte hitboxes (Header [UPD], Wallboard ruter/faner/knapper, bunnlinje, Konsoll-knapper, To-Do, SysMon)
                     hb_kind, hb_val = find_hitbox(my, mx)
+                    if hb_kind == "header_update":
+                        msg = check_updates_popup(stdscr, force_check=False)
+                        state["insp_feedback"], state["tso_last_msg"] = msg, msg
+                        _FORCE_FULL_REPAINT = True
+                        continue
                     if hb_kind == "wall_tile" and wall_meta:
                         state["wall_selected"] = hb_val
                         if right_clk:
@@ -14946,6 +15838,7 @@ def parse_args():
     parser.add_argument("--wallboard", action="store_true", help="Start directly on Retro Wallboard")
     parser.add_argument("--todo", action="store_true", help="Start directly on To-Do lists")
     parser.add_argument("--readonly", action="store_true", help="Start in local Read-Only mode")
+    parser.add_argument("--no-update-check", action="store_true", help="Disable automatic GitHub update check on startup")
     parser.add_argument("--lang", choices=["en", "no"], default=None, help="UI language (en or no)")
     parser.add_argument("--profile", type=str, default=None, help="Start with specified HA profile name")
     parser.add_argument("--config", type=str, default=None, help="Path to configuration file")
@@ -14976,6 +15869,7 @@ if __name__ == "__main__":
                 cli_profile=args.profile,
                 force_readonly=args.readonly,
                 cli_lang=args.lang,
+                no_update_check=args.no_update_check,
             )
         )
     except (SystemExit, KeyboardInterrupt):
