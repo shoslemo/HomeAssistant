@@ -34,7 +34,7 @@ except ImportError:
 # HOME ASSISTANT PYTHON. 80'S RETRO & IBM 3270 MAINFRAME INTERFACE
 # // SONDRE HOSLEMO \\
 
-APP_VERSION = "3.1.0"
+APP_VERSION = "3.1.1"
 
 DEFAULT_HA_URL = ""
 DEFAULT_TOKEN = ""
@@ -2467,24 +2467,43 @@ def get_entity_status_bg(entity):
 
 
 def get_numeric_threshold_bg(val, tile):
-    """Returnerer (bg_256, fg_256) basert på egendefinerte grenseverdier (thresh_warn / thresh_alert) på en rute."""
+    """Returnerer (bg_256, fg_256) basert på egendefinerte grenseverdier på en rute.
+    Støtter både 'upper' (belastning: <Gul <Rød) og 'band' (normalområde: Lav ↔ Normal ↔ Høy)."""
     if val is None or not tile or getattr(curses, "COLORS", 0) < 256:
-        return None
-    tw = tile.get("thresh_warn")
-    ta = tile.get("thresh_alert")
-    low_green = bool(tile.get("thresh_low_green", False))
-    if tw is None and ta is None and not low_green:
         return None
     try:
         v = float(val)
     except (ValueError, TypeError):
         return None
     light_theme = config.get("theme") == "VT220 Papir (Lys)"
+    t_mode = str(tile.get("thresh_mode") or "upper").lower()
+
+    if t_mode == "band":
+        ok_min = tile.get("thresh_ok_min")
+        ok_max = tile.get("thresh_ok_max")
+        lo_al = tile.get("thresh_low_alert")
+        hi_al = tile.get("thresh_high_alert")
+        if ok_min is None and ok_max is None and lo_al is None and hi_al is None:
+            return None
+        if (lo_al is not None and v < float(lo_al)) or (hi_al is not None and v > float(hi_al)):
+            return (224, 16) if light_theme else (52, 231)
+        if (ok_min is not None and v < float(ok_min)) or (ok_max is not None and v > float(ok_max)):
+            return (229, 16) if light_theme else (58, 231)
+        if tile.get("thresh_band_green", True):
+            return (194, 16) if light_theme else (22, 231)
+        return None
+
+    tw = tile.get("thresh_warn")
+    ta = tile.get("thresh_alert")
+    low_green = bool(tile.get("thresh_low_green", False))
+    g_min = tile.get("thresh_green_min")
+    if tw is None and ta is None and not low_green:
+        return None
     if ta is not None and v >= float(ta):
         return (224, 16) if light_theme else (52, 231)
     if tw is not None and v >= float(tw):
         return (229, 16) if light_theme else (58, 231)
-    if low_green:
+    if low_green and (g_min is None or v >= float(g_min)):
         return (194, 16) if light_theme else (22, 231)
     return None
 
@@ -2705,6 +2724,39 @@ def draw_popup_frame(stdscr, y, x, height, width, title):
     safe_addstr(stdscr, y + height, x + 1, "▒" * width, shadow_attr)
 
 
+_CAPS_INIT_DONE = False
+_CAPS_CHECK_FN = None
+
+
+def is_caps_lock_on():
+    """Sjekker om Caps Lock er aktivert (støtter macOS via CoreGraphics og Windows via user32)."""
+    global _CAPS_INIT_DONE, _CAPS_CHECK_FN
+    if not _CAPS_INIT_DONE:
+        _CAPS_INIT_DONE = True
+        try:
+            import ctypes
+            import ctypes.util
+            if sys.platform == "darwin":
+                lib_p = ctypes.util.find_library("ApplicationServices")
+                if lib_p:
+                    lib = ctypes.cdll.LoadLibrary(lib_p)
+                    fn = lib.CGEventSourceFlagsState
+                    fn.argtypes = [ctypes.c_int32]
+                    fn.restype = ctypes.c_uint64
+                    _CAPS_CHECK_FN = lambda: bool(fn(1) & 0x10000)
+            elif sys.platform == "win32":
+                fn = ctypes.windll.user32.GetKeyState
+                _CAPS_CHECK_FN = lambda: bool(fn(0x14) & 1)
+        except Exception:
+            _CAPS_CHECK_FN = None
+    if _CAPS_CHECK_FN is None:
+        return False
+    try:
+        return bool(_CAPS_CHECK_FN())
+    except Exception:
+        return False
+
+
 def draw_header(stdscr, current_page="console"):
     h, w = stdscr.getmaxyx()
     attr = curses.color_pair(3)
@@ -2717,6 +2769,7 @@ def draw_header(stdscr, current_page="console"):
     }
     page_tag = tag_map.get(current_page, L(" [CONSOLE] ", " [KONSOLL] "))
     ro_tag = L(" [RO/LOCKED] ", " [RO/LÅST] ") if is_read_only() else ""
+    caps_tag = " [CAPS LOCK] " if is_caps_lock_on() else ""
     text = f" {config['title']} "
     prof_tag = f"[{config.get('active_profile', DEFAULT_PROFILE_NAME)}] {time.strftime('%H:%M:%S')}"
     row_t = 0 if config.get("header_style", "classic") == "compact" else 1
@@ -2730,6 +2783,9 @@ def draw_header(stdscr, current_page="console"):
     if ro_tag:
         safe_addstr(stdscr, row_t, left_end + 1, ro_tag, curses.color_pair(6) | curses.A_BOLD | curses.A_REVERSE)
         left_end += 1 + len(ro_tag)
+    if caps_tag:
+        safe_addstr(stdscr, row_t, left_end + 1, caps_tag, curses.color_pair(6) | curses.A_BOLD | curses.A_REVERSE)
+        left_end += 1 + len(caps_tag)
     x = max(left_end + 2, (w - len(text)) // 2)
     safe_addstr(stdscr, row_t, x, text, attr | curses.A_BOLD)
     if w - len(prof_tag) - 2 > x + len(text):
@@ -5291,60 +5347,136 @@ def wallboard_pick_hotkey_dialog(stdscr, board, tile_idx):
     save_wallboards()
 
 
+def _prompt_optional_float(stdscr, title, prompt, cur_val):
+    v = input_popup(stdscr, title, prompt, initial_value=("" if cur_val is None else f"{cur_val:g}"), max_len=16)
+    if v is None:
+        return False, cur_val
+    if not v.strip():
+        return True, None
+    try:
+        return True, float(v.replace(",", "."))
+    except ValueError:
+        return False, cur_val
+
+
 def wallboard_edit_thresholds_dialog(stdscr, tile, tile_idx):
-    """Konfigurer grenseverdier for statusfarge på numeriske / aggregat-ruter (f.eks. effekt, temperatur)."""
-    sel_a = "warn"
+    """Konfigurer grenseverdier for statusfarge (Modus: Øvre grense / Normalområde-bånd)."""
+    sel_a = "mode"
     while True:
-        tw = tile.get("thresh_warn")
-        ta = tile.get("thresh_alert")
-        lg = bool(tile.get("thresh_low_green", False))
-        tw_s = f"≥ {tw:g}" if tw is not None else L("(not set)", "(ikke satt)")
-        ta_s = f"≥ {ta:g}" if ta is not None else L("(not set)", "(ikke satt)")
-        lg_s = L("On (green when < Warn)", "På (grønn når < Advarsel)") if lg else L("Off (normal bg)", "Av (normal bakgrunn)")
-        pairs = [
-            ("warn", f"{L('Yellow / Warn ', 'Gul / Advarsel')}: {tw_s}"),
-            ("alert", f"{L('Red / Alert   ', 'Rød / Alarm   ')}: {ta_s}"),
-            ("low_green", f"{L('Green below   ', 'Grønn under   ')}: {lg_s}"),
-            ("clear", L("Clear all thresholds (disable)", "Nullstill alle grenseverdier (deaktiver)")),
-            ("done", L("Done (back to tile)", "Ferdig (tilbake til rute)")),
-        ]
+        t_mode = str(tile.get("thresh_mode") or "upper").lower()
+        mode_lbl = (
+            L("Normal band (Low ↔ OK ↔ High)", "Normalområde (Lav ↔ OK ↔ Høy)")
+            if t_mode == "band"
+            else L("Upper load (OK < Warn < Alert)", "Øvre grense (OK < Gul < Rød)")
+        )
+        ns = L("(not set)", "(ikke satt)")
+        pairs = [("mode", f"{L('Mode          ', 'Modus         ')}: {mode_lbl} ▸")]
+
+        if t_mode == "band":
+            ok_min, ok_max = tile.get("thresh_ok_min"), tile.get("thresh_ok_max")
+            lo_al, hi_al = tile.get("thresh_low_alert"), tile.get("thresh_high_alert")
+            bg_gr = bool(tile.get("thresh_band_green", True))
+            pairs.extend([
+                ("ok_min", f"{L('Normal from ≥ ', 'Normal fra ≥  ')}: {f'{ok_min:g}' if ok_min is not None else ns}"),
+                ("ok_max", f"{L('Normal to   ≤ ', 'Normal til  ≤ ')}: {f'{ok_max:g}' if ok_max is not None else ns}"),
+                ("lo_al",  f"{L('Red / Alert < ', 'Rød / Alarm < ')}: {f'{lo_al:g}' if lo_al is not None else ns}"),
+                ("hi_al",  f"{L('Red / Alert > ', 'Rød / Alarm > ')}: {f'{hi_al:g}' if hi_al is not None else ns}"),
+                ("band_gr", f"{L('Normal color  ', 'Normal-farge  ')}: {L('Green (inside band)', 'Grønn (innenfor bånd)') if bg_gr else L('None (theme bg)', 'Ingen (temabakgrunn)')}"),
+            ])
+        else:
+            tw, ta, gmin = tile.get("thresh_warn"), tile.get("thresh_alert"), tile.get("thresh_green_min")
+            lg = bool(tile.get("thresh_low_green", False))
+            pairs.extend([
+                ("warn", f"{L('Yellow / Warn ', 'Gul / Advarsel')}: {f'≥ {tw:g}' if tw is not None else ns}"),
+                ("alert", f"{L('Red / Alert   ', 'Rød / Alarm   ')}: {f'≥ {ta:g}' if ta is not None else ns}"),
+                ("low_green", f"{L('Green below   ', 'Grønn under   ')}: {L('On (green when < Warn)', 'På (grønn når < Advarsel)') if lg else L('Off (normal bg)', 'Av (normal bakgrunn)')}"),
+                ("green_min", f"{L('Green min  ≥  ', 'Grønn min  ≥  ')}: {f'{gmin:g}' if gmin is not None else L('(any value)', '(alle verdier)')}"),
+            ])
+
+        pairs.append(("clear", L("Clear all thresholds (disable)", "Nullstill alle grenseverdier (deaktiver)")))
+        pairs.append(("done", L("Done (back to tile)", "Ferdig (tilbake til rute)")))
         ids = [aid for aid, _ in pairs]
         init_i = ids.index(sel_a) if sel_a in ids else 0
-        ch = list_popup(stdscr, f"{L('Color Thresholds – Tile', 'Grenseverdier for farge – Rute')} [{tile_idx + 1}]", [lbl for _, lbl in pairs], initial_index=init_i)
+        ch = list_popup(stdscr, f"{L('Color Thresholds – Tile', 'Grenseverdier for farge – Rute')} [{tile_idx + 1}]", [lbl for _, lbl in pairs], initial_index=init_i, allow_lr=True)
+        lr_d = 0
+        if isinstance(ch, tuple) and len(ch) == 2 and ch[0] in ("__LEFT__", "__RIGHT__"):
+            lr_d = -1 if ch[0] == "__LEFT__" else 1
+            ch = ch[1]
         act = dict((lbl, aid) for aid, lbl in pairs).get(ch)
         if not act or act == "done":
             save_wallboards()
             return
         sel_a = act
-        if act == "warn":
-            v = input_popup(stdscr, L("Warn Threshold (Yellow/Amber)", "Advarsel-grense (Gul/Rav)"), L("Numeric value (empty = remove):", "Tallverdi (tomt = fjern):"), initial_value=("" if tw is None else f"{tw:g}"), max_len=16)
-            if v is not None:
-                if not v.strip():
-                    tile.pop("thresh_warn", None)
-                else:
-                    try:
-                        tile["thresh_warn"] = float(v.replace(",", "."))
-                    except ValueError:
-                        pass
+        if act == "mode":
+            if lr_d != 0:
+                tile["thresh_mode"] = "band" if t_mode == "upper" else "upper"
                 save_wallboards()
-        elif act == "alert":
-            v = input_popup(stdscr, L("Alert Threshold (Red)", "Alarm-grense (Rød)"), L("Numeric value (empty = remove):", "Tallverdi (tomt = fjern):"), initial_value=("" if ta is None else f"{ta:g}"), max_len=16)
-            if v is not None:
-                if not v.strip():
-                    tile.pop("thresh_alert", None)
-                else:
-                    try:
-                        tile["thresh_alert"] = float(v.replace(",", "."))
-                    except ValueError:
-                        pass
+            else:
+                picked_m = pick_setting_option(
+                    stdscr,
+                    L("Threshold Mode", "Modus for grenseverdier"),
+                    [
+                        ("upper", L("Upper load – e.g. Watts/Power (OK < Warn < Alert)", "Øvre grense – f.eks. Effekt/W (OK < Gul < Rød)")),
+                        ("band", L("Normal band – e.g. Voltage 225–235V / Temp (Low ↔ OK ↔ High)", "Normalområde – f.eks. Spenning 225–235V / Temp (Lav ↔ OK ↔ Høy)")),
+                    ],
+                    t_mode,
+                )
+                if picked_m:
+                    tile["thresh_mode"] = picked_m
+                    save_wallboards()
+        elif act == "warn" and lr_d == 0:
+            ok, nv = _prompt_optional_float(stdscr, L("Warn Threshold (Yellow/Amber)", "Advarsel-grense (Gul/Rav)"), L("Numeric value (empty = remove):", "Tallverdi (tomt = fjern):"), tile.get("thresh_warn"))
+            if ok:
+                tile["thresh_warn"] = nv
+                if nv is None: tile.pop("thresh_warn", None)
+                save_wallboards()
+        elif act == "alert" and lr_d == 0:
+            ok, nv = _prompt_optional_float(stdscr, L("Alert Threshold (Red)", "Alarm-grense (Rød)"), L("Numeric value (empty = remove):", "Tallverdi (tomt = fjern):"), tile.get("thresh_alert"))
+            if ok:
+                tile["thresh_alert"] = nv
+                if nv is None: tile.pop("thresh_alert", None)
                 save_wallboards()
         elif act == "low_green":
-            tile["thresh_low_green"] = not lg
+            tile["thresh_low_green"] = not bool(tile.get("thresh_low_green", False))
             save_wallboards()
-        elif act == "clear":
-            tile.pop("thresh_warn", None)
-            tile.pop("thresh_alert", None)
+        elif act == "green_min" and lr_d == 0:
+            ok, nv = _prompt_optional_float(stdscr, L("Green Minimum Value", "Minsteverdi for grønn"), L("Only green when ≥ value (empty = any):", "Kun grønn når ≥ verdi (tomt = alle):"), tile.get("thresh_green_min"))
+            if ok:
+                tile["thresh_green_min"] = nv
+                if nv is None: tile.pop("thresh_green_min", None)
+                save_wallboards()
+        elif act == "ok_min" and lr_d == 0:
+            ok, nv = _prompt_optional_float(stdscr, L("Normal Band Min (≥)", "Normalområde fra (≥)"), L("Lower normal limit (e.g. 225 – empty = none):", "Nedre normalgrense (f.eks. 225 – tomt = ingen):"), tile.get("thresh_ok_min"))
+            if ok:
+                tile["thresh_ok_min"] = nv
+                if nv is None: tile.pop("thresh_ok_min", None)
+                save_wallboards()
+        elif act == "ok_max" and lr_d == 0:
+            ok, nv = _prompt_optional_float(stdscr, L("Normal Band Max (≤)", "Normalområde til (≤)"), L("Upper normal limit (e.g. 235 – empty = none):", "Øvre normalgrense (f.eks. 235 – tomt = ingen):"), tile.get("thresh_ok_max"))
+            if ok:
+                tile["thresh_ok_max"] = nv
+                if nv is None: tile.pop("thresh_ok_max", None)
+                save_wallboards()
+        elif act == "lo_al" and lr_d == 0:
+            ok, nv = _prompt_optional_float(stdscr, L("Low Red Alert (<)", "Nedre rød alarm (<)"), L("Red alert below value (e.g. 220 – empty = none):", "Rød alarm under verdi (f.eks. 220 – tomt = ingen):"), tile.get("thresh_low_alert"))
+            if ok:
+                tile["thresh_low_alert"] = nv
+                if nv is None: tile.pop("thresh_low_alert", None)
+                save_wallboards()
+        elif act == "hi_al" and lr_d == 0:
+            ok, nv = _prompt_optional_float(stdscr, L("High Red Alert (>)", "Øvre rød alarm (>)"), L("Red alert above value (e.g. 240 – empty = none):", "Rød alarm over verdi (f.eks. 240 – tomt = ingen):"), tile.get("thresh_high_alert"))
+            if ok:
+                tile["thresh_high_alert"] = nv
+                if nv is None: tile.pop("thresh_high_alert", None)
+                save_wallboards()
+        elif act == "band_gr":
+            tile["thresh_band_green"] = not bool(tile.get("thresh_band_green", True))
+            save_wallboards()
+        elif act == "clear" and lr_d == 0:
+            for k in ("thresh_warn", "thresh_alert", "thresh_green_min", "thresh_ok_min", "thresh_ok_max", "thresh_low_alert", "thresh_high_alert"):
+                tile.pop(k, None)
             tile["thresh_low_green"] = False
+            tile["thresh_mode"] = "upper"
             save_wallboards()
 
 
@@ -5386,15 +5518,26 @@ def wallboard_edit_tile_dialog(stdscr, board, tile_idx):
         cur_action = tile.get("action", "auto")
         cur_sbg = str(tile.get("status_bg") or "auto")
         sbg_lbl = {"auto": L("Follow board", "Følg board"), "on": L("On (status/dimmer/RGB)", "På (status/dimmer/RGB)"), "off": L("Off", "Av")}.get(cur_sbg, cur_sbg)
-        tw_v, ta_v = tile.get("thresh_warn"), tile.get("thresh_alert")
-        if tw_v is not None or ta_v is not None or tile.get("thresh_low_green"):
+        tm_v = str(tile.get("thresh_mode") or "upper").lower()
+        if tm_v == "band" and any(tile.get(k) is not None for k in ("thresh_ok_min", "thresh_ok_max", "thresh_low_alert", "thresh_high_alert")):
             tp = []
-            if tw_v is not None:
-                tp.append(f"{L('Warn', 'Gul')}≥{tw_v:g}")
-            if ta_v is not None:
-                tp.append(f"{L('Red', 'Rød')}≥{ta_v:g}")
+            omin, omax = tile.get("thresh_ok_min"), tile.get("thresh_ok_max")
+            if omin is not None or omax is not None:
+                tp.append(f"OK:{'' if omin is None else f'{omin:g}'}–{'' if omax is None else f'{omax:g}'}")
+            if tile.get("thresh_low_alert") is not None:
+                tp.append(f"<{tile['thresh_low_alert']:g}")
+            if tile.get("thresh_high_alert") is not None:
+                tp.append(f">{tile['thresh_high_alert']:g}")
+            thresh_lbl = f"{L('Band', 'Bånd')} ({', '.join(tp)})"
+        elif tile.get("thresh_warn") is not None or tile.get("thresh_alert") is not None or tile.get("thresh_low_green"):
+            tp = []
+            if tile.get("thresh_warn") is not None:
+                tp.append(f"{L('Warn', 'Gul')}≥{tile['thresh_warn']:g}")
+            if tile.get("thresh_alert") is not None:
+                tp.append(f"{L('Red', 'Rød')}≥{tile['thresh_alert']:g}")
             if tile.get("thresh_low_green"):
-                tp.append(L("Low=Green", "Lav=Grønn"))
+                gm = tile.get("thresh_green_min")
+                tp.append(f"{L('Green', 'Grønn')}≥{gm:g}" if gm is not None else L("Low=Green", "Lav=Grønn"))
             thresh_lbl = ", ".join(tp)
         else:
             thresh_lbl = L("Off (optional)", "Av (valgfri)")
@@ -6705,6 +6848,10 @@ def draw_wallboard_page(stdscr, state, favorites_list, watch_h=0):
     head_pfx = f"{time.strftime('%H:%M:%S')} │ " if kiosk else "PANEL: HA-WALL-3270 │ "
     safe_addstr(stdscr, top, bx, head_pfx, bar_attr)
     bx += len(head_pfx)
+    if kiosk and is_caps_lock_on():
+        c_lbl = " [CAPS] "
+        safe_addstr(stdscr, top, bx, c_lbl, curses.color_pair(6) | curses.A_BOLD | curses.A_REVERSE)
+        bx += len(c_lbl) + 1
     for i, b in enumerate(boards):
         nm = b.get("name", f"Board {i + 1}")
         t_str = f"[{i + 1}:{nm}*]" if i == b_idx else f" {i + 1}:{nm} "
